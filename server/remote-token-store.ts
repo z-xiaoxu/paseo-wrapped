@@ -36,32 +36,45 @@ function parseSshTarget(targetDescription: string): { host: string; port: string
   return { host, port };
 }
 
-// Self-contained read-only Node script executed over stdin on SSH-connected Paseo daemons.
-// Compacts CLI token logs into 30-minute buckets per (agentLabel, providerHint, rawModel)
-// so transfer payload stays tiny (~10-40 KB) with zero accuracy loss across all timezones.
+// Self-contained Node script executed over stdin on SSH-connected Paseo daemons.
+// Uses a lightweight per-file incremental cache (mtimeMs + size) on the remote host so historical
+// logs are parsed only once; subsequent refreshes only parse newly modified session files (~0.5-1s).
 const REMOTE_TOKEN_SCRIPT = String.raw`
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
 const home = os.homedir();
-const buckets = new Map();
-const sources = new Set();
+const primaryCachePath = path.join(home, ".cache", "paseo-wrapped-token-cache-v1.json");
+const fallbackCachePath = path.join(os.tmpdir(), "paseo-wrapped-token-cache-v1.json");
 
-function addEv(tsMs, agentLabel, providerHint, rawModel, inU, cr, out, rsn) {
-  if (!Number.isFinite(tsMs)) return;
-  if (inU + cr + out <= 0) return;
-  const slot = Math.floor(tsMs / 1800000) * 1800000;
-  const key = slot + "\0" + agentLabel + "\0" + providerHint + "\0" + (rawModel || "");
-  let cur = buckets.get(key);
-  if (!cur) {
-    cur = [slot, agentLabel, providerHint, rawModel || "", 0, 0, 0, 0];
-    buckets.set(key, cur);
+function loadCache() {
+  for (const p of [primaryCachePath, fallbackCachePath]) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (parsed && parsed.v === 1 && parsed.files && typeof parsed.files === "object") {
+        return { path: p, files: parsed.files };
+      }
+    } catch {}
   }
-  cur[4] += inU;
-  cur[5] += cr;
-  cur[6] += out;
-  cur[7] += rsn;
+  return { path: primaryCachePath, files: {} };
+}
+
+function saveCache(preferredPath, files) {
+  const payload = JSON.stringify({ v: 1, files });
+  const targets = preferredPath === fallbackCachePath
+    ? [fallbackCachePath]
+    : [primaryCachePath, fallbackCachePath];
+  for (const p of targets) {
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      const tmp = p + ".tmp." + process.pid;
+      fs.writeFileSync(tmp, payload, "utf8");
+      fs.renameSync(tmp, p);
+      return;
+    } catch {}
+  }
 }
 
 function walk(dir, out, depth) {
@@ -75,48 +88,48 @@ function walk(dir, out, depth) {
   }
 }
 
-// 1. Antigravity CLI transcripts
-const agyRoot = path.join(home, ".gemini", "antigravity-cli", "brain");
-if (fs.existsSync(agyRoot)) {
-  try {
-    for (const e of fs.readdirSync(agyRoot, { withFileTypes: true })) {
-      if (!e.isDirectory()) continue;
-      const p = path.join(agyRoot, e.name, ".system_generated", "logs", "transcript.jsonl");
-      if (!fs.existsSync(p)) continue;
-      let txt;
-      try { txt = fs.readFileSync(p, "utf8"); } catch { continue; }
-      let hit = false;
-      for (const line of txt.split("\n")) {
-        if (!line || !line.includes("input_tokens")) continue;
-        try {
-          const o = JSON.parse(line);
-          if (typeof o.input_tokens !== "number" && typeof o.output_tokens !== "number") continue;
-          if (!o.created_at) continue;
-          const tsMs = Date.parse(o.created_at);
-          const inU = Math.max(0, Math.round(o.input_tokens || 0));
-          const cr = Math.max(0, Math.round(o.cache_read_tokens || 0));
-          const out = Math.max(0, Math.round(o.output_tokens || 0));
-          if (inU + cr + out > 0) {
-            hit = true;
-            addEv(tsMs, "Antigravity", "Gemini", o.model || "", inU, cr, out, 0);
-          }
-        } catch {}
+function makeFileBuckets() {
+  const map = new Map();
+  return {
+    add(tsMs, agentLabel, providerHint, rawModel, inU, cr, out, rsn) {
+      if (!Number.isFinite(tsMs) || inU + cr + out <= 0) return;
+      const slot = Math.floor(tsMs / 1800000) * 1800000;
+      const key = slot + "\0" + agentLabel + "\0" + providerHint + "\0" + (rawModel || "");
+      let cur = map.get(key);
+      if (!cur) {
+        cur = [slot, agentLabel, providerHint, rawModel || "", 0, 0, 0, 0];
+        map.set(key, cur);
       }
-      if (hit) sources.add("Antigravity");
-    }
-  } catch {}
+      cur[4] += inU;
+      cur[5] += cr;
+      cur[6] += out;
+      cur[7] += rsn;
+    },
+    values() { return Array.from(map.values()); },
+  };
 }
 
-// 2. Codex sessions & archived sessions
-const codexFiles = [];
-walk(path.join(home, ".codex", "sessions"), codexFiles, 5);
-walk(path.join(home, ".codex", "archived_sessions"), codexFiles, 5);
-for (const f of codexFiles) {
-  let txt;
-  try { txt = fs.readFileSync(f, "utf8"); } catch { continue; }
+function parseAntigravity(txt) {
+  const fb = makeFileBuckets();
+  for (const line of txt.split("\n")) {
+    if (!line || !line.includes("input_tokens")) continue;
+    try {
+      const o = JSON.parse(line);
+      if (typeof o.input_tokens !== "number" && typeof o.output_tokens !== "number") continue;
+      if (!o.created_at) continue;
+      const inU = Math.max(0, Math.round(o.input_tokens || 0));
+      const cr = Math.max(0, Math.round(o.cache_read_tokens || 0));
+      const out = Math.max(0, Math.round(o.output_tokens || 0));
+      if (inU + cr + out > 0) fb.add(Date.parse(o.created_at), "Antigravity", "Gemini", o.model || "", inU, cr, out, 0);
+    } catch {}
+  }
+  return fb.values();
+}
+
+function parseCodex(txt) {
+  const fb = makeFileBuckets();
   let curModel = "";
   let prev = null;
-  let hit = false;
   for (const line of txt.split("\n")) {
     if (!line) continue;
     if (line.includes('"turn_context"') || line.includes('"session_meta"')) {
@@ -148,21 +161,14 @@ for (const f of codexFiles) {
       prev = [inT, crT, outT, rsnT];
       if (dIn === 0 && dCr === 0 && dOut === 0) continue;
       if (!o.timestamp) continue;
-      const inU = Math.max(0, dIn - dCr);
-      hit = true;
-      addEv(Date.parse(o.timestamp), "Codex", "Codex", curModel, inU, dCr, dOut, dRsn);
+      fb.add(Date.parse(o.timestamp), "Codex", "Codex", curModel, Math.max(0, dIn - dCr), dCr, dOut, dRsn);
     } catch {}
   }
-  if (hit) sources.add("Codex");
+  return fb.values();
 }
 
-// 3. Pi sessions
-const piFiles = [];
-walk(path.join(home, ".pi", "agent", "sessions"), piFiles, 5);
-for (const f of piFiles) {
-  let txt;
-  try { txt = fs.readFileSync(f, "utf8"); } catch { continue; }
-  let hit = false;
+function parsePi(txt) {
+  const fb = makeFileBuckets();
   for (const line of txt.split("\n")) {
     if (!line || !line.includes('"usage"')) continue;
     try {
@@ -173,22 +179,14 @@ for (const f of piFiles) {
       const cr = Math.max(0, Math.round(u.cacheRead || 0));
       const out = Math.max(0, Math.round(u.output || 0));
       const rsn = Math.max(0, Math.round(u.reasoning || 0));
-      if (inU + cr + out > 0) {
-        hit = true;
-        addEv(Date.parse(o.timestamp), "Pi", "Pi", (o.message && o.message.model) || "", inU, cr, out, rsn);
-      }
+      if (inU + cr + out > 0) fb.add(Date.parse(o.timestamp), "Pi", "Pi", (o.message && o.message.model) || "", inU, cr, out, rsn);
     } catch {}
   }
-  if (hit) sources.add("Pi");
+  return fb.values();
 }
 
-// 4. Claude Code sessions
-const claudeFiles = [];
-walk(path.join(home, ".claude", "projects"), claudeFiles, 5);
-for (const f of claudeFiles) {
-  let txt;
-  try { txt = fs.readFileSync(f, "utf8"); } catch { continue; }
-  let hit = false;
+function parseClaude(txt) {
+  const fb = makeFileBuckets();
   for (const line of txt.split("\n")) {
     if (!line || !line.includes('"usage"')) continue;
     try {
@@ -198,16 +196,87 @@ for (const f of claudeFiles) {
       const inU = Math.max(0, Math.round((u.input_tokens || 0) + (u.cache_creation_input_tokens || 0)));
       const cr = Math.max(0, Math.round(u.cache_read_input_tokens || 0));
       const out = Math.max(0, Math.round(u.output_tokens || 0));
-      if (inU + cr + out > 0) {
-        hit = true;
-        addEv(Date.parse(o.timestamp), "Claude Code", "Claude", (o.message && o.message.model) || "", inU, cr, out, 0);
-      }
+      if (inU + cr + out > 0) fb.add(Date.parse(o.timestamp), "Claude Code", "Claude", (o.message && o.message.model) || "", inU, cr, out, 0);
     } catch {}
   }
-  if (hit) sources.add("Claude Code");
+  return fb.values();
 }
 
-process.stdout.write(JSON.stringify({ sources: Array.from(sources), events: Array.from(buckets.values()) }));
+const cacheState = loadCache();
+const cacheFiles = cacheState.files;
+const seen = new Set();
+let dirty = false;
+
+const targets = [];
+
+const agyRoot = path.join(home, ".gemini", "antigravity-cli", "brain");
+if (fs.existsSync(agyRoot)) {
+  try {
+    for (const e of fs.readdirSync(agyRoot, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const p = path.join(agyRoot, e.name, ".system_generated", "logs", "transcript.jsonl");
+      if (fs.existsSync(p)) targets.push({ p, src: "Antigravity", parse: parseAntigravity });
+    }
+  } catch {}
+}
+
+const codexFiles = [];
+walk(path.join(home, ".codex", "sessions"), codexFiles, 5);
+walk(path.join(home, ".codex", "archived_sessions"), codexFiles, 5);
+for (const p of codexFiles) targets.push({ p, src: "Codex", parse: parseCodex });
+
+const piFiles = [];
+walk(path.join(home, ".pi", "agent", "sessions"), piFiles, 5);
+for (const p of piFiles) targets.push({ p, src: "Pi", parse: parsePi });
+
+const claudeFiles = [];
+walk(path.join(home, ".claude", "projects"), claudeFiles, 5);
+for (const p of claudeFiles) targets.push({ p, src: "Claude Code", parse: parseClaude });
+
+const merged = new Map();
+const sources = new Set();
+
+for (const item of targets) {
+  seen.add(item.p);
+  let st;
+  try { st = fs.statSync(item.p); } catch { continue; }
+  const m = Math.round(st.mtimeMs);
+  const s = st.size;
+  let entry = cacheFiles[item.p];
+  if (!entry || entry.m !== m || entry.s !== s || !Array.isArray(entry.b)) {
+    let txt;
+    try { txt = fs.readFileSync(item.p, "utf8"); } catch { continue; }
+    entry = { m, s, src: item.src, b: item.parse(txt) };
+    cacheFiles[item.p] = entry;
+    dirty = true;
+  }
+  if (entry.b.length > 0) {
+    sources.add(entry.src || item.src);
+    for (const row of entry.b) {
+      const key = row[0] + "\0" + row[1] + "\0" + row[2] + "\0" + row[3];
+      let cur = merged.get(key);
+      if (!cur) {
+        cur = [row[0], row[1], row[2], row[3], 0, 0, 0, 0];
+        merged.set(key, cur);
+      }
+      cur[4] += row[4];
+      cur[5] += row[5];
+      cur[6] += row[6];
+      cur[7] += row[7];
+    }
+  }
+}
+
+for (const k of Object.keys(cacheFiles)) {
+  if (!seen.has(k)) {
+    delete cacheFiles[k];
+    dirty = true;
+  }
+}
+
+if (dirty) saveCache(cacheState.path, cacheFiles);
+
+process.stdout.write(JSON.stringify({ sources: Array.from(sources), events: Array.from(merged.values()) }));
 `;
 
 function runSshNodeScript(host: string, port: string | null): Promise<string> {
@@ -260,15 +329,7 @@ function runSshNodeScript(host: string, port: string | null): Promise<string> {
   });
 }
 
-async function fetchRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteTokenCacheEntry> {
-  const cached = remoteTokenCache.get(target.serverId);
-  if (cached) {
-    const ttl = cached.ok ? REMOTE_TOKEN_TTL_MS : REMOTE_TOKEN_FAIL_TTL_MS;
-    if (Date.now() - cached.fetchedAt < ttl) {
-      return cached;
-    }
-  }
-
+function refreshRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteTokenCacheEntry> {
   const existing = remoteTokenInFlight.get(target.serverId);
   if (existing) return existing;
 
@@ -333,6 +394,16 @@ async function fetchRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteT
       return entry;
     } catch (err) {
       console.error(`[paseo-wrapped] remote token fetch failed for ${target.label}:`, err);
+      const prev = remoteTokenCache.get(target.serverId);
+      // Keep last good snapshot if we had one, just bump its timestamp slightly so we retry after fail TTL
+      if (prev && prev.ok) {
+        const kept: RemoteTokenCacheEntry = {
+          ...prev,
+          fetchedAt: Date.now() - REMOTE_TOKEN_TTL_MS + REMOTE_TOKEN_FAIL_TTL_MS,
+        };
+        remoteTokenCache.set(target.serverId, kept);
+        return kept;
+      }
       const failed: RemoteTokenCacheEntry = {
         fetchedAt: Date.now(),
         ok: false,
@@ -350,6 +421,22 @@ async function fetchRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteT
   return task;
 }
 
+async function fetchRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteTokenCacheEntry> {
+  const cached = remoteTokenCache.get(target.serverId);
+  if (cached) {
+    const ttl = cached.ok ? REMOTE_TOKEN_TTL_MS : REMOTE_TOKEN_FAIL_TTL_MS;
+    if (Date.now() - cached.fetchedAt < ttl) {
+      return cached;
+    }
+    // Stale-while-revalidate: serve last successful snapshot immediately while refreshing silently
+    if (cached.ok) {
+      void refreshRemoteHostTokens(target);
+      return cached;
+    }
+  }
+  return refreshRemoteHostTokens(target);
+}
+
 export async function fetchAllRemoteTokenEvents(
   targets: RemoteTokenTarget[],
 ): Promise<{ events: RawTokenEvent[]; sources: string[]; succeededHosts: number }> {
@@ -364,4 +451,14 @@ export async function fetchAllRemoteTokenEvents(
     for (const ev of res.events) events.push(ev);
   }
   return { events, sources: Array.from(sourceSet), succeededHosts };
+}
+
+export function warmupRemoteTokenEvents(targets: RemoteTokenTarget[]): void {
+  for (const t of targets) {
+    const cached = remoteTokenCache.get(t.serverId);
+    const ttl = cached?.ok ? REMOTE_TOKEN_TTL_MS : REMOTE_TOKEN_FAIL_TTL_MS;
+    if (!cached || Date.now() - cached.fetchedAt >= ttl) {
+      void refreshRemoteHostTokens(t);
+    }
+  }
 }

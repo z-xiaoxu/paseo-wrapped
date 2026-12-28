@@ -2,12 +2,14 @@ import os from "node:os";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { aggregateWrappedStats } from "./server/aggregator";
 import { readLocalHostData } from "./server/local-store";
-import { fetchAllOnlineRemoteHosts } from "./server/remote-store";
-import { fetchAllRemoteTokenEvents } from "./server/remote-token-store";
+import { fetchAllOnlineRemoteHosts, warmupOnlineRemoteHosts } from "./server/remote-store";
+import { fetchAllRemoteTokenEvents, warmupRemoteTokenEvents } from "./server/remote-token-store";
 import { readLocalTokenEvents } from "./server/token-store";
 import { getWrappedStatsRpc, wrappedPrefsSettings } from "./shared/stats";
 
 export default function contribute(server: PluginServerContext) {
+  let stopped = false;
+
   server.registerSettings(wrappedPrefsSettings);
   server.handle(getWrappedStatsRpc, async (input, { paseo }) => {
     let selfServerId: string | null = null;
@@ -51,6 +53,11 @@ export default function contribute(server: PluginServerContext) {
       for (const ev of remoteTokens.events) tokenEvents.push(ev);
       for (const src of remoteTokens.sources) tokenSourceSet.add(src);
       tokenHostCount += remoteTokens.succeededHosts;
+    } else if (!stopped && onlineRemotes.length > 0) {
+      // Silently warm up remote hosts & remote token caches while viewing Local,
+      // so switching to "All Hosts" is instant.
+      warmupOnlineRemoteHosts(paseo, onlineRemotes);
+      warmupRemoteTokenEvents(onlineRemotes);
     }
 
     return aggregateWrappedStats({
@@ -68,5 +75,7 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
-  return () => {};
+  return () => {
+    stopped = true;
+  };
 }

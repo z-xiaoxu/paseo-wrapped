@@ -20,6 +20,7 @@ interface RemoteCacheEntry {
 }
 
 const remoteCache = new Map<string, RemoteCacheEntry>();
+const remoteInFlight = new Map<string, Promise<HostRawData>>();
 const REMOTE_CACHE_TTL_MS = 3 * 60_000;
 const MAX_UNTAGGED_GAP_MS = 15 * 60_000;
 const MAX_REMOTE_AGENTS = 180;
@@ -54,23 +55,22 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
-async function fetchSingleRemoteHost(
+function refreshSingleRemoteHost(
   paseo: PaseoApi,
   serverId: string,
   hostLabel: string,
 ): Promise<HostRawData> {
-  const cached = remoteCache.get(serverId);
-  if (cached && Date.now() - cached.fetchedAt < REMOTE_CACHE_TTL_MS) {
-    return cached.data;
-  }
+  const existing = remoteInFlight.get(serverId);
+  if (existing) return existing;
 
-  const remote = await paseo.hosts.client(serverId);
-  const prompts: RawPromptEvent[] = [];
-  const turns: RawTurnInterval[] = [];
-  const tools: RawToolEvent[] = [];
-  const skills: RawSkillEvent[] = [];
+  const task = (async (): Promise<HostRawData> => {
+    const remote = await paseo.hosts.client(serverId);
+    const prompts: RawPromptEvent[] = [];
+    const turns: RawTurnInterval[] = [];
+    const tools: RawToolEvent[] = [];
+    const skills: RawSkillEvent[] = [];
 
-  try {
+    try {
     const listed = await remote.agents.list({
       filter: { includeArchived: true, excludeSubagents: true },
       page: { limit: MAX_REMOTE_AGENTS },
@@ -243,13 +243,52 @@ async function fetchSingleRemoteHost(
         });
       }
     });
-  } finally {
-    await remote.dispose();
-  }
+    } finally {
+      await remote.dispose();
+    }
 
-  const data: HostRawData = { serverId: serverId, hostLabel, prompts, turns, tools, skills };
-  remoteCache.set(serverId, { fetchedAt: Date.now(), data });
-  return data;
+    const data: HostRawData = { serverId: serverId, hostLabel, prompts, turns, tools, skills };
+    remoteCache.set(serverId, { fetchedAt: Date.now(), data });
+    return data;
+  })().finally(() => {
+    remoteInFlight.delete(serverId);
+  });
+
+  remoteInFlight.set(serverId, task);
+  return task;
+}
+
+async function fetchSingleRemoteHost(
+  paseo: PaseoApi,
+  serverId: string,
+  hostLabel: string,
+): Promise<HostRawData> {
+  const cached = remoteCache.get(serverId);
+  if (cached) {
+    if (Date.now() - cached.fetchedAt < REMOTE_CACHE_TTL_MS) {
+      return cached.data;
+    }
+    // Stale-while-revalidate: serve cached remote host snapshot immediately while refreshing silently
+    void refreshSingleRemoteHost(paseo, serverId, hostLabel).catch((err) => {
+      console.error(`[paseo-wrapped] background remote host refresh failed for ${hostLabel}:`, err);
+    });
+    return cached.data;
+  }
+  return refreshSingleRemoteHost(paseo, serverId, hostLabel);
+}
+
+export function warmupOnlineRemoteHosts(
+  paseo: PaseoApi,
+  remoteTargets: Array<{ serverId: string; label: string }>,
+): void {
+  for (const h of remoteTargets) {
+    const cached = remoteCache.get(h.serverId);
+    if (!cached || Date.now() - cached.fetchedAt >= REMOTE_CACHE_TTL_MS) {
+      void refreshSingleRemoteHost(paseo, h.serverId, h.label).catch((err) => {
+        console.error(`[paseo-wrapped] warmup remote host failed for ${h.label}:`, err);
+      });
+    }
+  }
 }
 
 export async function fetchAllOnlineRemoteHosts(
