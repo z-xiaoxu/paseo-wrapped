@@ -1,40 +1,56 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { normalizeProviderFamily, prettifyModelName } from "./aggregator";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  type HostRawData,
+  type RawPromptEvent,
+  type RawSkillEvent,
+  type RawToolEvent,
+  type RawTurnInterval,
+  normalizeAgentLabel,
+  normalizeProviderFamily,
+  prettifyModelName,
+} from "./aggregator";
 import type { RawTokenEvent } from "./token-store";
 
-export interface RemoteTokenTarget {
+export interface RemoteSshTarget {
   serverId: string;
   label: string;
   targetDescription: string;
 }
 
-export interface RemoteTokenHostResult {
+export interface RemoteSshHostResult {
   serverId: string;
-  ok: boolean;
+  tokensOk: boolean;
   stale: boolean;
   events: RawTokenEvent[];
   sources: string[];
+  activity: HostRawData | null;
 }
 
-interface RemoteTokenCacheEntry {
+interface RemoteSshCacheEntry {
   fetchedAt: number;
   lastSuccessAt: number | null;
-  ok: boolean;
+  tokensOk: boolean;
   events: RawTokenEvent[];
   sources: string[];
+  activity: HostRawData | null;
 }
 
-const remoteTokenCache = new Map<string, RemoteTokenCacheEntry>();
-const remoteTokenInFlight = new Map<string, Promise<RemoteTokenCacheEntry>>();
+const remoteSshCache = new Map<string, RemoteSshCacheEntry>();
+const remoteSshInFlight = new Map<string, Promise<RemoteSshCacheEntry>>();
 const activeSshChildren = new Set<ChildProcess>();
+let diskCacheLoaded = false;
 let stopped = false;
 
-const REMOTE_TOKEN_TTL_MS = 5 * 60_000;
-const REMOTE_TOKEN_FAIL_TTL_MS = 30_000;
+const REMOTE_SSH_TTL_MS = 5 * 60_000;
+const REMOTE_SSH_FAIL_TTL_MS = 30_000;
 // Stay strictly under Paseo's 30s default plugin RPC timeout.
 const SSH_TIMEOUT_MS = 22_000;
 
-const SSH_TARGET_RE = /^ssh:\/\/(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9._@-]+?))(?::(\d{1,5}))?(?:\s|$|\/)/;
+const SSH_TARGET_RE =
+  /^ssh:\/\/(?:\[([0-9a-fA-F:]+)\]|([A-Za-z0-9._@-]+?))(?::(\d{1,5}))?(?:\s|$|\/)/;
 
 function parseSshTarget(targetDescription: string): { host: string; port: string | null } | null {
   const m = SSH_TARGET_RE.exec(targetDescription.trim());
@@ -49,12 +65,60 @@ function parseSshTarget(targetDescription: string): { host: string; port: string
   return { host, port };
 }
 
-// Self-contained async streaming Node script executed over stdin on SSH-connected Paseo daemons.
-// - Supports Codex .jsonl.zst (via Node's built-in zlib.createZstdDecompress) & streaming readline
-// - Deduplicates Claude Code streaming usage rows by requestId / message.id
-// - Stores a private incremental per-file cache (~/.cache/paseo-wrapped-token-cache-v2.json, 0600)
-//   with NO shared /tmp fallback
-const REMOTE_TOKEN_SCRIPT = String.raw`
+function getLocalRemoteCachePath(): { dir: string; file: string } {
+  const dir = path.join(os.homedir(), ".cache");
+  return { dir, file: path.join(dir, "paseo-wrapped-remote-cache-v1.json") };
+}
+
+function loadLocalDiskCacheOnce(): void {
+  if (diskCacheLoaded) return;
+  diskCacheLoaded = true;
+  const { file } = getLocalRemoteCachePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      v?: number;
+      hosts?: Record<string, RemoteSshCacheEntry>;
+    };
+    if (parsed && parsed.v === 1 && parsed.hosts && typeof parsed.hosts === "object") {
+      for (const [serverId, entry] of Object.entries(parsed.hosts)) {
+        if (entry && entry.lastSuccessAt && Array.isArray(entry.events)) {
+          // Mark loaded entries as stale (fetchedAt = 0) so first All Hosts click returns
+          // instantly (<20ms) while silently refreshing fresh data in the background.
+          remoteSshCache.set(serverId, { ...entry, fetchedAt: 0 });
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file; rebuild cleanly on next fetch
+  }
+}
+
+function saveLocalDiskCache(): void {
+  const { dir, file } = getLocalRemoteCachePath();
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const hosts: Record<string, RemoteSshCacheEntry> = {};
+    for (const [serverId, entry] of remoteSshCache.entries()) {
+      if (entry.lastSuccessAt !== null) {
+        hosts[serverId] = entry;
+      }
+    }
+    const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`;
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, hosts }), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
+
+// Self-contained async Node script executed over stdin on SSH-connected Paseo daemons.
+// In ONE SSH call it fetches both:
+// 1. CLI token logs (incremental per-file cache at ~/.cache/paseo-wrapped-token-cache-v2.json, 0600,
+//    supporting Codex .jsonl.zst streaming decompression + Claude dedup)
+// 2. Complete Paseo SQLite activity (read-only node:sqlite on $PASEO_HOME/paseo.db + agents/)
+//    with zero pagination truncation and ~2ms query time.
+const REMOTE_COMBINED_SCRIPT = String.raw`
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -237,6 +301,190 @@ async function parseClaude(fp) {
   return fb.values();
 }
 
+function readRemotePaseoActivity() {
+  try {
+    const sqlite = require("node:sqlite");
+    if (!sqlite || !sqlite.DatabaseSync) return null;
+    const paseoHome = (process.env.PASEO_HOME && process.env.PASEO_HOME.trim()) || path.join(home, ".paseo");
+    const dbPath = path.join(paseoHome, "paseo.db");
+    if (!fs.existsSync(dbPath)) return null;
+
+    const agents = new Map();
+    const agentsRoot = path.join(paseoHome, "agents");
+    if (fs.existsSync(agentsRoot)) {
+      try {
+        for (const dir of fs.readdirSync(agentsRoot, { withFileTypes: true })) {
+          if (!dir.isDirectory()) continue;
+          const sub = path.join(agentsRoot, dir.name);
+          let files;
+          try { files = fs.readdirSync(sub); } catch { continue; }
+          for (const f of files) {
+            if (!f.endsWith(".json")) continue;
+            try {
+              const p = JSON.parse(fs.readFileSync(path.join(sub, f), "utf8"));
+              if (!p || !p.id) continue;
+              const cwd = typeof p.cwd === "string" ? p.cwd.replace(/[\\/]+$/, "") : "";
+              const base = cwd ? (cwd === home.replace(/[\\/]+$/, "") ? "~ (Home)" : (path.basename(cwd) || cwd)) : "default";
+              agents.set(p.id, {
+                provider: p.provider || "unknown",
+                model: (p.config && p.config.model) || "",
+                title: (p.title && p.title.trim()) || ("Agent " + p.id.slice(0, 8)),
+                project: base,
+              });
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    const SKILL_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
+    const DESTRUCTIVE_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
+    const WRITE_TOOLS = new Set(["write_file","edit_file","delete_file","apply_patch","replace_file_content","multi_replace_file_content","write","edit","multiedit"]);
+    const BUILTIN_EXACT = new Set(["shell","bash","terminal","exec","exec_command","run_command","read_file","view_file","edit_file","write_file","delete_file","apply_patch","replace_file_content","multi_replace_file_content","list_dir","glob","grep","grep_search","find_by_name","web_search","search_web","web_fetch","fetch_url","update_steps","manage_task","todo_write","todowrite","todoread","agent_finished","agent_message","request_user_input_async","ask_question","sleep","schedule","heartbeat","sub-agent","subagent","invoke_subagent","send_message","manage_subagents","define_subagent","run_workflow","codemode","cua_repl.js","read","write","edit","multiedit","ls","task"]);
+    function isBuiltin(name) {
+      const t = (name || "").trim().toLowerCase();
+      if (!t || BUILTIN_EXACT.has(t)) return true;
+      return t.startsWith("run_command ") || t.startsWith("run_command·") || t.startsWith("schedule ") || t.startsWith("schedule·") || t.startsWith("shell ") || t.startsWith("bash ");
+    }
+
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const prompts = [];
+    const turns = [];
+    const tools = [];
+    const skills = [];
+    const titleList = [];
+    const titleIdxMap = new Map();
+    function internTitle(s) {
+      let i = titleIdxMap.get(s);
+      if (i === undefined) { i = titleList.length; titleList.push(s); titleIdxMap.set(s, i); }
+      return i;
+    }
+
+    try {
+      const scopeRows = db.prepare("SELECT id, agent_id, subagent_id FROM timeline_scopes").all();
+      const scopes = new Map();
+      for (const s of scopeRows) scopes.set(s.id, { agentId: s.agent_id, isSub: s.subagent_id !== null });
+
+      const rows = db.prepare(
+        "SELECT scope_id, turn_id, item_type," +
+        " json_extract(row, '$.timestamp') AS ts," +
+        " json_extract(row, '$.provider') AS prov," +
+        " CASE WHEN item_type = 'provider_switch' THEN json_extract(row, '$.item.toModel') WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.name') ELSE NULL END AS extra," +
+        " CASE WHEN item_type = 'provider_switch' THEN json_extract(row, '$.item.fromModel') ELSE NULL END AS from_model," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.status') ELSE NULL END AS tool_status," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.server') ELSE NULL END AS mcp_server," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.tool') ELSE NULL END AS mcp_tool," +
+        " CASE WHEN item_type = 'tool_call' THEN COALESCE(json_extract(row, '$.item.detail.filePath'), json_extract(row, '$.item.detail.path')) ELSE NULL END AS tool_path," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.command') ELSE NULL END AS tool_cmd" +
+        " FROM timeline_rows WHERE retired_by IS NULL ORDER BY scope_id, seq_start"
+      ).all();
+
+      const firstFrom = new Map();
+      for (const r of rows) {
+        if (r.item_type === "provider_switch" && !firstFrom.has(r.scope_id) && r.from_model) {
+          firstFrom.set(r.scope_id, r.from_model);
+        }
+      }
+
+      let curScope = null;
+      let curModel = "";
+      let turnBounds = new Map();
+      let untagged = null;
+      const MAX_GAP = 15 * 60000;
+
+      function flushScope(sid) {
+        if (sid === null) return;
+        const sc = scopes.get(sid);
+        if (!sc) return;
+        if (untagged) {
+          turns.push([untagged.s, untagged.e, sc.agentId, untagged.p, untagged.m]);
+          untagged = null;
+        }
+        for (const tb of turnBounds.values()) {
+          turns.push([tb.s, tb.e, sc.agentId, tb.p, tb.m]);
+        }
+        turnBounds = new Map();
+      }
+
+      for (const r of rows) {
+        if (r.scope_id !== curScope) {
+          flushScope(curScope);
+          curScope = r.scope_id;
+          const sc0 = scopes.get(curScope);
+          const m0 = sc0 ? agents.get(sc0.agentId) : null;
+          curModel = firstFrom.get(curScope) || (m0 && m0.model) || "";
+        }
+        const sc = scopes.get(r.scope_id);
+        if (!sc || !r.ts) continue;
+        const tsMs = Date.parse(r.ts);
+        if (!Number.isFinite(tsMs)) continue;
+
+        const meta = agents.get(sc.agentId);
+        if (r.item_type === "provider_switch" && r.extra) curModel = r.extra;
+        if (r.item_type === "tool_call") {
+          if (r.mcp_server && r.mcp_tool) {
+            tools.push([tsMs, r.mcp_server + "." + r.mcp_tool, 1]);
+          } else if (r.extra && !isBuiltin(r.extra)) {
+            tools.push([tsMs, r.extra, 0]);
+          }
+          if (r.tool_status !== "failed") {
+            const tn = (r.extra || "").trim().toLowerCase();
+            if (!WRITE_TOOLS.has(tn)) {
+              const found = new Set();
+              if (r.tool_path && r.tool_path.includes("SKILL.md")) {
+                SKILL_RE.lastIndex = 0;
+                let m;
+                while ((m = SKILL_RE.exec(r.tool_path)) !== null) if (m[1]) found.add(m[1]);
+              }
+              if (r.tool_cmd && r.tool_cmd.includes("SKILL.md") && !DESTRUCTIVE_RE.test(r.tool_cmd)) {
+                SKILL_RE.lastIndex = 0;
+                let m;
+                while ((m = SKILL_RE.exec(r.tool_cmd)) !== null) if (m[1]) found.add(m[1]);
+              }
+              for (const sk of found) skills.push([tsMs, sk, sc.agentId]);
+            }
+          }
+        }
+
+        const rawProv = r.prov || (meta && meta.provider) || "unknown";
+        const rawMod = curModel || (meta && meta.model) || "";
+
+        if (r.item_type === "user_message" && !sc.isSub) {
+          prompts.push([
+            tsMs,
+            sc.agentId,
+            internTitle((meta && meta.title) || ("Agent " + sc.agentId.slice(0, 8))),
+            rawProv,
+            rawMod,
+            (meta && meta.project) || "default",
+          ]);
+        }
+
+        if (r.turn_id) {
+          const ex = turnBounds.get(r.turn_id);
+          if (!ex) turnBounds.set(r.turn_id, { s: tsMs, e: tsMs, p: rawProv, m: rawMod });
+          else { if (tsMs < ex.s) ex.s = tsMs; if (tsMs > ex.e) ex.e = tsMs; }
+        } else if (r.item_type === "user_message") {
+          if (untagged) turns.push([untagged.s, untagged.e, sc.agentId, untagged.p, untagged.m]);
+          untagged = { s: tsMs, e: tsMs, p: rawProv, m: rawMod };
+        } else if (untagged) {
+          if (tsMs - untagged.e <= MAX_GAP) untagged.e = tsMs;
+          else {
+            turns.push([untagged.s, untagged.e, sc.agentId, untagged.p, untagged.m]);
+            untagged = null;
+          }
+        }
+      }
+      flushScope(curScope);
+    } finally {
+      db.close();
+    }
+    return { titles: titleList, prompts, turns, tools, skills };
+  } catch {
+    return null;
+  }
+}
+
 (async () => {
   const cacheFiles = loadCache();
   const seen = new Set();
@@ -309,7 +557,12 @@ async function parseClaude(fp) {
 
   if (dirty) saveCache(cacheFiles);
 
-  process.stdout.write(JSON.stringify({ sources: Array.from(sources), events: Array.from(merged.values()) }));
+  const activity = readRemotePaseoActivity();
+  process.stdout.write(JSON.stringify({
+    sources: Array.from(sources),
+    events: Array.from(merged.values()),
+    activity,
+  }));
 })();
 `;
 
@@ -350,7 +603,7 @@ function runSshNodeScript(host: string, port: string | null): Promise<string> {
         settled = true;
         cleanup();
         child.kill("SIGKILL");
-        reject(new Error(`SSH token scan timed out for ${host}`));
+        reject(new Error(`SSH remote sync timed out for ${host}`));
       }
     }, SSH_TIMEOUT_MS);
 
@@ -376,29 +629,94 @@ function runSshNodeScript(host: string, port: string | null): Promise<string> {
         resolve(Buffer.concat(chunks).toString("utf8"));
       } else {
         const stderr = Buffer.concat(errChunks).toString("utf8").trim().slice(0, 200);
-        reject(new Error(`SSH token scan exited ${code} for ${host}: ${stderr}`));
+        reject(new Error(`SSH remote sync exited ${code} for ${host}: ${stderr}`));
       }
     });
 
-    child.stdin.end(REMOTE_TOKEN_SCRIPT);
+    child.stdin.end(REMOTE_COMBINED_SCRIPT);
   });
 }
 
-function refreshRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteTokenCacheEntry> {
-  const existing = remoteTokenInFlight.get(target.serverId);
+interface RawRemoteActivityPayload {
+  titles: string[];
+  prompts: Array<[number, string, number, string, string, string]>;
+  turns: Array<[number, number, string, string, string]>;
+  tools: Array<[number, string, number]>;
+  skills: Array<[number, string, string]>;
+}
+
+function hydrateRemoteActivity(
+  serverId: string,
+  hostLabel: string,
+  raw: RawRemoteActivityPayload | null | undefined,
+): HostRawData | null {
+  if (!raw || !Array.isArray(raw.prompts)) return null;
+  const titles = Array.isArray(raw.titles) ? raw.titles : [];
+
+  const prompts: RawPromptEvent[] = [];
+  for (const [tsMs, agentId, titleIdx, rawProv, rawMod, projectBase] of raw.prompts) {
+    const agentLabel = normalizeAgentLabel(rawProv);
+    const providerFamily = normalizeProviderFamily(rawProv);
+    const model = prettifyModelName(rawMod, providerFamily);
+    const project = projectBase ? `${projectBase} (${hostLabel})` : hostLabel;
+    prompts.push({
+      tsMs,
+      agentKey: `${serverId}:${agentId}`,
+      agentId,
+      serverId,
+      hostLabel,
+      title: titles[titleIdx] ?? `Agent ${agentId.slice(0, 8)}`,
+      agentLabel,
+      providerFamily,
+      model,
+      project,
+    });
+  }
+
+  const turns: RawTurnInterval[] = [];
+  for (const [startMs, endMs, agentId, rawProv, rawMod] of raw.turns ?? []) {
+    const agentLabel = normalizeAgentLabel(rawProv);
+    const providerFamily = normalizeProviderFamily(rawProv);
+    const model = prettifyModelName(rawMod, providerFamily);
+    turns.push({
+      startMs,
+      endMs,
+      agentKey: `${serverId}:${agentId}`,
+      agentLabel,
+      providerFamily,
+      model,
+    });
+  }
+
+  const tools: RawToolEvent[] = [];
+  for (const [tsMs, name, isMcpFlag] of raw.tools ?? []) {
+    tools.push({ tsMs, name, isMcp: isMcpFlag === 1 });
+  }
+
+  const skills: RawSkillEvent[] = [];
+  for (const [tsMs, name, agentId] of raw.skills ?? []) {
+    skills.push({ tsMs, name, agentKey: `${serverId}:${agentId}` });
+  }
+
+  return { serverId, hostLabel, prompts, turns, tools, skills };
+}
+
+function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEntry> {
+  const existing = remoteSshInFlight.get(target.serverId);
   if (existing) return existing;
 
-  const task = (async (): Promise<RemoteTokenCacheEntry> => {
+  const task = (async (): Promise<RemoteSshCacheEntry> => {
     const parsedTarget = parseSshTarget(target.targetDescription);
     if (!parsedTarget) {
-      const miss: RemoteTokenCacheEntry = {
+      const miss: RemoteSshCacheEntry = {
         fetchedAt: Date.now(),
         lastSuccessAt: null,
-        ok: false,
+        tokensOk: false,
         events: [],
         sources: [],
+        activity: null,
       };
-      remoteTokenCache.set(target.serverId, miss);
+      remoteSshCache.set(target.serverId, miss);
       return miss;
     }
 
@@ -407,6 +725,7 @@ function refreshRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteToken
       const payload = JSON.parse(raw) as {
         sources?: string[];
         events?: Array<[number, string, string, string, number, number, number, number]>;
+        activity?: RawRemoteActivityPayload | null;
       };
       const events: RawTokenEvent[] = [];
       for (const tuple of payload.events ?? []) {
@@ -440,86 +759,95 @@ function refreshRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteToken
         });
       }
 
+      const activity = hydrateRemoteActivity(target.serverId, target.label, payload.activity);
       const now = Date.now();
-      const entry: RemoteTokenCacheEntry = {
+      const entry: RemoteSshCacheEntry = {
         fetchedAt: now,
         lastSuccessAt: now,
-        ok: true,
+        tokensOk: true,
         events,
         sources: Array.isArray(payload.sources) ? payload.sources : [],
+        activity,
       };
-      remoteTokenCache.set(target.serverId, entry);
+      remoteSshCache.set(target.serverId, entry);
+      saveLocalDiskCache();
       return entry;
     } catch (err) {
-      console.error(`[paseo-wrapped] remote token fetch failed for ${target.label}:`, err);
-      const prev = remoteTokenCache.get(target.serverId);
+      console.error(`[paseo-wrapped] remote SSH sync failed for ${target.label}:`, err);
+      const prev = remoteSshCache.get(target.serverId);
       if (prev && prev.lastSuccessAt !== null) {
-        const kept: RemoteTokenCacheEntry = {
+        const kept: RemoteSshCacheEntry = {
           ...prev,
-          fetchedAt: Date.now() - REMOTE_TOKEN_TTL_MS + REMOTE_TOKEN_FAIL_TTL_MS,
-          ok: false,
+          fetchedAt: Date.now() - REMOTE_SSH_TTL_MS + REMOTE_SSH_FAIL_TTL_MS,
+          tokensOk: false,
         };
-        remoteTokenCache.set(target.serverId, kept);
+        remoteSshCache.set(target.serverId, kept);
         return kept;
       }
-      const failed: RemoteTokenCacheEntry = {
+      const failed: RemoteSshCacheEntry = {
         fetchedAt: Date.now(),
         lastSuccessAt: null,
-        ok: false,
+        tokensOk: false,
         events: [],
         sources: [],
+        activity: null,
       };
-      remoteTokenCache.set(target.serverId, failed);
+      remoteSshCache.set(target.serverId, failed);
       return failed;
     }
   })().finally(() => {
-    // Always clear in-flight entry even on early returns (e.g. non-SSH targets).
-    remoteTokenInFlight.delete(target.serverId);
+    remoteSshInFlight.delete(target.serverId);
   });
 
-  remoteTokenInFlight.set(target.serverId, task);
+  remoteSshInFlight.set(target.serverId, task);
   return task;
 }
 
-async function fetchRemoteHostTokens(target: RemoteTokenTarget): Promise<RemoteTokenHostResult> {
-  const cached = remoteTokenCache.get(target.serverId);
+async function fetchRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshHostResult> {
+  loadLocalDiskCacheOnce();
+  const cached = remoteSshCache.get(target.serverId);
   if (cached) {
-    const ttl = cached.ok ? REMOTE_TOKEN_TTL_MS : REMOTE_TOKEN_FAIL_TTL_MS;
-    if (Date.now() - cached.fetchedAt < ttl) {
+    const ttl = cached.tokensOk ? REMOTE_SSH_TTL_MS : REMOTE_SSH_FAIL_TTL_MS;
+    if (cached.fetchedAt > 0 && Date.now() - cached.fetchedAt < ttl) {
       return {
         serverId: target.serverId,
-        ok: cached.ok || cached.lastSuccessAt !== null,
-        stale: !cached.ok && cached.lastSuccessAt !== null,
+        tokensOk: cached.tokensOk || cached.lastSuccessAt !== null,
+        stale: !cached.tokensOk && cached.lastSuccessAt !== null,
         events: cached.events,
         sources: cached.sources,
+        activity: cached.activity,
       };
     }
     if (cached.lastSuccessAt !== null) {
-      if (!stopped) void refreshRemoteHostTokens(target);
+      // Stale-while-revalidate (works across plugin restarts via local disk cache):
+      // return immediately (<20ms) while refreshing silently over SSH in the background.
+      if (!stopped) void refreshRemoteSshHost(target);
       return {
         serverId: target.serverId,
-        ok: true,
+        tokensOk: true,
         stale: true,
         events: cached.events,
         sources: cached.sources,
+        activity: cached.activity,
       };
     }
   }
-  const fresh = await refreshRemoteHostTokens(target);
+  const fresh = await refreshRemoteSshHost(target);
   return {
     serverId: target.serverId,
-    ok: fresh.ok || fresh.lastSuccessAt !== null,
-    stale: !fresh.ok && fresh.lastSuccessAt !== null,
+    tokensOk: fresh.tokensOk || fresh.lastSuccessAt !== null,
+    stale: !fresh.tokensOk && fresh.lastSuccessAt !== null,
     events: fresh.events,
     sources: fresh.sources,
+    activity: fresh.activity,
   };
 }
 
-export async function fetchAllRemoteTokenEvents(
-  targets: RemoteTokenTarget[],
-): Promise<Map<string, RemoteTokenHostResult>> {
-  const settled = await Promise.all(targets.map((t) => fetchRemoteHostTokens(t)));
-  const byHost = new Map<string, RemoteTokenHostResult>();
+export async function fetchAllRemoteSshData(
+  targets: RemoteSshTarget[],
+): Promise<Map<string, RemoteSshHostResult>> {
+  const settled = await Promise.all(targets.map((t) => fetchRemoteSshHost(t)));
+  const byHost = new Map<string, RemoteSshHostResult>();
   for (const res of settled) {
     byHost.set(res.serverId, res);
   }
@@ -536,7 +864,7 @@ export function stopRemoteTokenScans(): void {
     }
   }
   activeSshChildren.clear();
-  remoteTokenInFlight.clear();
+  remoteSshInFlight.clear();
 }
 
 export function resetRemoteTokenLifecycle(): void {

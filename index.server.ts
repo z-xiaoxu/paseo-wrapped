@@ -8,7 +8,7 @@ import {
   stopRemoteHostFetches,
 } from "./server/remote-store";
 import {
-  fetchAllRemoteTokenEvents,
+  fetchAllRemoteSshData,
   resetRemoteTokenLifecycle,
   stopRemoteTokenScans,
 } from "./server/remote-token-store";
@@ -57,26 +57,29 @@ export default function contribute(server: PluginServerContext) {
     let tokenHostCount = 1;
 
     if (input.scope === "all" && onlineRemotes.length > 0) {
-      const [remoteDatasets, remoteTokensByHost] = await Promise.all([
-        fetchAllOnlineRemoteHosts(paseo, onlineRemotes),
-        fetchAllRemoteTokenEvents(onlineRemotes),
-      ]);
+      // Single-SSH combined fetch retrieves BOTH token logs AND complete Paseo SQLite activity
+      // (~2ms SQLite vs 200+ SDK RPCs), with Paseo SDK kept as automatic fallback for non-SSH hosts.
+      const sshByHost = await fetchAllRemoteSshData(onlineRemotes);
+      const sdkFallbackTargets: Array<{ serverId: string; label: string }> = [];
 
-      const includedRemoteIds = new Set<string>();
-      for (const ds of remoteDatasets) {
-        datasets.push(ds);
-        if (ds.serverId) includedRemoteIds.add(ds.serverId);
-      }
-
-      // Compute coverage strictly over the same target host set so numerator <= denominator always.
       totalHostCount = 1 + onlineRemotes.length;
       for (const target of onlineRemotes) {
-        const res = remoteTokensByHost.get(target.serverId);
-        if (res && res.ok) {
+        const res = sshByHost.get(target.serverId);
+        if (res && res.tokensOk) {
           tokenHostCount += 1;
           for (const ev of res.events) tokenEvents.push(ev);
           for (const src of res.sources) tokenSourceSet.add(src);
         }
+        if (res && res.activity) {
+          datasets.push(res.activity);
+        } else {
+          sdkFallbackTargets.push({ serverId: target.serverId, label: target.label });
+        }
+      }
+
+      if (sdkFallbackTargets.length > 0) {
+        const sdkDatasets = await fetchAllOnlineRemoteHosts(paseo, sdkFallbackTargets);
+        datasets.push(...sdkDatasets);
       }
     }
 
