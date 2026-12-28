@@ -11,7 +11,6 @@ import { Platform, Pressable, Text, View } from "react-native";
 import {
   type WrappedMetric,
   type WrappedPrefs,
-  type WrappedRange,
   type WrappedStatsOutput,
   getWrappedStatsRpc,
   wrappedPrefsSettings,
@@ -20,34 +19,27 @@ import {
   ActivityHeatmap,
   HourlyBarChart,
   StackedBarChart,
-  formatMetricValue,
   formatTokensCompact,
 } from "./charts";
 import { type DrilldownKind, DrilldownModal, formatHourLabel } from "./drilldown";
 import { DeepInsightsSection } from "./insights";
-import {
-  PROVIDER_ORDER,
-  getProviderColor,
-  resolvePalette,
-} from "./theme";
+import { PROVIDER_ORDER, getProviderColor, resolvePalette } from "./theme";
 import { messages } from "./translations";
 import { exportWrappedPosterPng } from "./web";
 
 const DEFAULT_PREFS: WrappedPrefs = {
   visualStyle: "wrapped",
-  scope: "local",
-  metric: "tokens",
   range: "30d",
   selectedMonth: null,
   breakdownMode: "model_agent",
-  workspaceToolTab: "workspaces",
   tokenTrendGranularity: "day",
   modelsTopLimit: 5,
   threadsTopLimit: 5,
-  workspaceToolTopLimit: 5,
+  workspacesTopLimit: 5,
+  skillsTopLimit: 5,
+  toolsTopLimit: 5,
 };
 
-// Module-level cache prevents visual flicker when remounting the screen between tabs
 const sessionPrefsByHost = new Map<string, WrappedPrefs>();
 
 function PillButton({
@@ -103,24 +95,22 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  // Sync in-memory cache immediately when switching hosts
   useEffect(() => {
     const cached = sessionPrefsByHost.get(host.id);
     if (cached) setPrefs(cached);
     hydratedHostRef.current = null;
   }, [host.id]);
 
-  // Hydrate persisted preferences once ready on this host
   useEffect(() => {
     if (settings.status !== "ready") return;
     if (hydratedHostRef.current !== host.id) {
       hydratedHostRef.current = host.id;
-      sessionPrefsByHost.set(host.id, settings.values);
-      setPrefs(settings.values);
+      const merged: WrappedPrefs = { ...DEFAULT_PREFS, ...settings.values };
+      sessionPrefsByHost.set(host.id, merged);
+      setPrefs(merged);
     }
   }, [host.id, settings]);
 
-  // Flush any queued preference changes once settings are ready and not saving
   useEffect(() => {
     if (settings.status !== "ready" || settings.saving || !pendingSaveRef.current) return;
     const toSave = pendingSaveRef.current;
@@ -148,15 +138,14 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
   const {
     visualStyle,
-    scope,
-    metric,
     range,
     breakdownMode,
-    workspaceToolTab,
     tokenTrendGranularity,
     modelsTopLimit,
     threadsTopLimit,
-    workspaceToolTopLimit,
+    workspacesTopLimit,
+    skillsTopLimit,
+    toolsTopLimit,
   } = prefs;
   const selectedMonth = prefs.selectedMonth ?? undefined;
 
@@ -170,10 +159,9 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const palette = useMemo(() => resolvePalette(visualStyle, theme), [visualStyle, theme]);
 
   const query = useQuery({
-    queryKey: ["paseo-wrapped", host.id, scope, range, selectedMonth ?? "", tzOffset],
+    queryKey: ["paseo-wrapped", host.id, range, selectedMonth ?? "", tzOffset],
     queryFn: () =>
       fetchStats({
-        scope,
         range,
         month: range === "month" ? selectedMonth : undefined,
         timezoneOffsetMinutes: tzOffset,
@@ -184,11 +172,11 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const data = query.data;
   const compact = layout.compact;
 
-  // Automatically fall back to prompts if host has 0 token logs while prompts > 0
-  const effectiveMetric: WrappedMetric =
-    metric === "tokens" && data && data.tokens.total === 0 && data.totalPrompts > 0
-      ? "prompts"
-      : metric;
+  // Locked, unambiguous semantics:
+  // - Hero model & model breakdown prefer Tokens (falling back to Prompts when no CLI token logs exist)
+  // - Busiest hour & heatmap stay locked to Prompts
+  const heroMetric: WrappedMetric =
+    data && data.tokens.total > 0 ? "tokens" : "prompts";
 
   const availableMonths = data?.availableMonths ?? [];
   const displayedMonth =
@@ -227,30 +215,20 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     if (m === "tokens") {
       return `${agentPart}${formatTokensCompact(mm.value)} ${t("tokensUnit")} · ${mm.days} ${t("forDaysUnit")}`;
     }
-    if (m === "hours") {
-      return `${agentPart}${mm.value} ${t("hoursUnit")} · ${mm.days} ${t("forDaysUnit")}`;
-    }
     return `${agentPart}${t("forDaysPrefix")}${mm.days} ${t("forDaysUnit")}`;
   };
 
-  const metricScopeLabel = (m: WrappedMetric) =>
-    m === "tokens" ? t("byTokens") : m === "hours" ? t("byHours") : t("byPrompts");
-
   const handleExport = () => {
     if (!data) return;
-    const mm = data.mainModel[effectiveMetric];
-    const bh = data.busiestHour[effectiveMetric];
-    const scopeName =
-      scope === "all" && data.includedHostLabels.length > 1
-        ? `${t("scopeAll")} (${data.includedHostLabels.length})`
-        : data.hostLabel;
+    const mm = data.mainModel[heroMetric];
+    const bh = data.busiestHour.prompts;
 
-    const ok = exportWrappedPosterPng(data, effectiveMetric, palette, {
+    const ok = exportWrappedPosterPng(data, heroMetric, palette, {
       brandTitle: t("brandTitle"),
       periodLabel,
-      scopeBadge: `${scopeName} · ${metricScopeLabel(effectiveMetric)}`,
+      scopeBadge: data.hostLabel,
       mainModelKicker: t("mainModelKicker"),
-      mainModelSub: formatMainSub(mm, effectiveMetric),
+      mainModelSub: formatMainSub(mm, heroMetric),
       concurrentLabel: t("concurrentLabel"),
       hoursLabel: t("hoursLabel"),
       busiestLabel: t("busiestLabel"),
@@ -322,22 +300,15 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
   if (!data) return null;
 
-  const mainModel = data.mainModel[effectiveMetric];
-  const mainModelSub = formatMainSub(mainModel, effectiveMetric);
-  const provCounts = data.providers[effectiveMetric];
+  const mainModel = data.mainModel[heroMetric];
+  const mainModelSub = formatMainSub(mainModel, heroMetric);
+  const provCounts = data.providers[heroMetric];
   const activeProviders = PROVIDER_ORDER.filter((p) => (provCounts[p] ?? 0) > 0);
   const peakHoursDisplay =
     data.peakDayHours.hours >= 10
       ? String(Math.round(data.peakDayHours.hours))
       : String(data.peakDayHours.hours);
-  const busiestHour = data.busiestHour[effectiveMetric];
-
-  const hasRemoteHosts = data.connectedOnlineHosts > 0;
-  const scopeBadge = `${
-    scope === "all" && data.includedHostLabels.length > 1
-      ? `${t("scopeAll")} (${data.includedHostLabels.length})`
-      : data.hostLabel
-  } · ${metricScopeLabel(effectiveMetric)}`;
+  const busiestHour = data.busiestHour.prompts;
 
   const renderHeroCard = () => (
     <Pressable
@@ -407,7 +378,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
       <StackedBarChart
         buckets={data.buckets}
-        metric={effectiveMetric}
+        metric={heroMetric}
         compact={compact}
         palette={palette}
       />
@@ -475,7 +446,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
         </Pressable>
       </View>
 
-      {/* Row 2: Busiest Hour + 24h Bars */}
+      {/* Row 2: Busiest Hour + 24h Bars (locked to prompts) */}
       <Pressable
         accessibilityRole="button"
         onPress={() => setDrilldown("busiest")}
@@ -502,17 +473,16 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             </Text>
             <Text style={{ color: palette.limeMuted, fontSize: labelSize, fontWeight: "500", marginTop: 4 }}>
               {selectedHourHint !== null
-                ? `${String(selectedHourHint).padStart(2, "0")}:00 · ${formatMetricValue(
-                    data.hourly[effectiveMetric][selectedHourHint] ?? 0,
-                    effectiveMetric,
-                  )}`
+                ? `${String(selectedHourHint).padStart(2, "0")}:00 · ${
+                    data.hourly.prompts[selectedHourHint] ?? 0
+                  } ${t("promptsUnitShort")}`
                 : t("busiestLabel")}
             </Text>
           </View>
           <HourlyBarChart
-            hourly={data.hourly[effectiveMetric]}
+            hourly={data.hourly.prompts}
             busiestHour={busiestHour}
-            metric={effectiveMetric}
+            metric="prompts"
             compact={compact}
             palette={palette}
             onSelectHour={setSelectedHourHint}
@@ -581,7 +551,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
         </Pressable>
       </View>
 
-      {/* Row 4: Active Days + 12-Week Heatmap */}
+      {/* Row 4: Active Days + 12-Week Heatmap (locked to prompts) */}
       <Pressable
         accessibilityRole="button"
         onPress={() => setDrilldown("days")}
@@ -610,7 +580,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           </Text>
           <Text style={{ color: palette.creamMuted, fontSize: labelSize, fontWeight: "500", marginTop: 4 }}>
             {selectedCellHint
-              ? `${selectedCellHint.date} · ${formatTokensCompact(selectedCellHint.tokens)} · ${selectedCellHint.prompts}p`
+              ? `${selectedCellHint.date} · ${selectedCellHint.prompts} ${t("promptsUnitShort")} · ${formatTokensCompact(selectedCellHint.tokens)}`
               : t("activeDaysLabel")}
           </Text>
         </View>
@@ -618,7 +588,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <ActivityHeatmap
             cells={data.heatmap}
-            metric={effectiveMetric}
+            metric="prompts"
             compact={compact}
             palette={palette}
             onSelectCell={setSelectedCellHint}
@@ -641,80 +611,49 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           gap: compact ? 12 : 16,
         }}
       >
-        {/* Top Control Bar */}
+        {/* Clean Single-Row Header & Controls */}
         <View
           style={{
             flexDirection: "row",
             flexWrap: "wrap",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 8,
+            gap: 10,
           }}
         >
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            {hasRemoteHosts ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  padding: 3,
-                  borderRadius: 10,
-                  backgroundColor: palette.pillGroupBg,
-                  gap: 2,
-                }}
-              >
-                <PillButton
-                  label={t("scopeLocal")}
-                  active={scope === "local"}
-                  onPress={() => updatePrefs({ scope: "local" })}
-                  activeBg={palette.pillActiveBg}
-                  activeFg={palette.pillActiveFg}
-                  inactiveFg={palette.pillInactiveFg}
-                />
-                <PillButton
-                  label={`${t("scopeAll")} (${data.connectedOnlineHosts + 1})`}
-                  active={scope === "all"}
-                  onPress={() => updatePrefs({ scope: "all" })}
-                  activeBg={palette.pillActiveBg}
-                  activeFg={palette.pillActiveFg}
-                  inactiveFg={palette.pillInactiveFg}
-                />
-              </View>
-            ) : null}
-
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <Text
+              style={{
+                color: palette.headerFg,
+                fontSize: compact ? 22 : 28,
+                fontWeight: "800",
+                letterSpacing: -0.6,
+              }}
+            >
+              {t("brandTitle")}
+            </Text>
             <View
               style={{
                 flexDirection: "row",
-                padding: 3,
-                borderRadius: 10,
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 999,
                 backgroundColor: palette.pillGroupBg,
-                gap: 2,
               }}
             >
-              <PillButton
-                label={t("metricTokens")}
-                active={effectiveMetric === "tokens"}
-                onPress={() => updatePrefs({ metric: "tokens" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
-              <PillButton
-                label={t("metricPrompts")}
-                active={effectiveMetric === "prompts"}
-                onPress={() => updatePrefs({ metric: "prompts" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
-              <PillButton
-                label={t("metricHours")}
-                active={effectiveMetric === "hours"}
-                onPress={() => updatePrefs({ metric: "hours" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
+              <View style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: "#22C55E" }} />
+              <Text style={{ color: palette.headerMuted, fontSize: 11.5, fontWeight: "600" }}>
+                {data.hostLabel}
+              </Text>
             </View>
+            <Text style={{ color: palette.headerMuted, fontSize: compact ? 13 : 15, fontWeight: "600" }}>
+              {periodLabel}
+            </Text>
+            {query.isFetching ? (
+              <Text style={{ color: palette.headerMuted, fontSize: 11 }}>…</Text>
+            ) : null}
           </View>
 
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
@@ -848,56 +787,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           </View>
         </View>
 
-        {/* Poster Header */}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "baseline",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <Text
-              style={{
-                color: palette.headerFg,
-                fontSize: compact ? 22 : 28,
-                fontWeight: "800",
-                letterSpacing: -0.6,
-              }}
-            >
-              {t("brandTitle")}
-            </Text>
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 999,
-                backgroundColor: palette.pillGroupBg,
-              }}
-            >
-              <Text style={{ color: palette.headerMuted, fontSize: 11, fontWeight: "600" }}>
-                {scopeBadge}
-              </Text>
-            </View>
-            {query.isFetching ? (
-              <Text style={{ color: palette.headerMuted, fontSize: 11 }}>…</Text>
-            ) : null}
-          </View>
-
-          <Text
-            style={{
-              color: palette.headerMuted,
-              fontSize: compact ? 14 : 18,
-              fontWeight: "600",
-            }}
-          >
-            {periodLabel}
-          </Text>
-        </View>
-
-        {/* SECTION 1: Classic 7-Card Bento Poster */}
+        {/* ZONE 1: Classic 7-Card Bento Overview */}
         <View
           style={{
             flexDirection: compact ? "column" : "row",
@@ -909,24 +799,26 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           {renderRightCards()}
         </View>
 
-        {/* SECTION 2 & 3: Token Panorama + Deep Insights */}
+        {/* ZONES 2, 3, 4: Token Panorama + Models & Habits + 4 Independent Detail Cards */}
         <DeepInsightsSection
           data={data}
-          metric={effectiveMetric}
+          heroMetric={heroMetric}
           compact={compact}
           palette={palette}
           breakdownMode={breakdownMode}
           onBreakdownModeChange={(mode) => updatePrefs({ breakdownMode: mode })}
-          workspaceToolTab={workspaceToolTab}
-          onWorkspaceToolTabChange={(tab) => updatePrefs({ workspaceToolTab: tab })}
           tokenTrendGranularity={tokenTrendGranularity}
           onTokenTrendGranularityChange={(g) => updatePrefs({ tokenTrendGranularity: g })}
           modelsTopLimit={modelsTopLimit}
           onModelsTopLimitChange={(limit) => updatePrefs({ modelsTopLimit: limit })}
           threadsTopLimit={threadsTopLimit}
           onThreadsTopLimitChange={(limit) => updatePrefs({ threadsTopLimit: limit })}
-          workspaceToolTopLimit={workspaceToolTopLimit}
-          onWorkspaceToolTopLimitChange={(limit) => updatePrefs({ workspaceToolTopLimit: limit })}
+          workspacesTopLimit={workspacesTopLimit}
+          onWorkspacesTopLimitChange={(limit) => updatePrefs({ workspacesTopLimit: limit })}
+          skillsTopLimit={skillsTopLimit}
+          onSkillsTopLimitChange={(limit) => updatePrefs({ skillsTopLimit: limit })}
+          toolsTopLimit={toolsTopLimit}
+          onToolsTopLimitChange={(limit) => updatePrefs({ toolsTopLimit: limit })}
           onOpenAgent={openAgentHandler}
         />
 
@@ -947,7 +839,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
       <DrilldownModal
         kind={drilldown}
         data={data}
-        metric={effectiveMetric}
+        heroMetric={heroMetric}
         theme={theme}
         onClose={() => setDrilldown(null)}
         onOpenAgent={openAgentHandler}

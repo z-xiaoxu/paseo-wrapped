@@ -6,7 +6,6 @@ import type {
   BreakdownMode,
   TokenTrendGranularity,
   TopLimit,
-  WorkspaceToolTab,
   WrappedMetric,
   WrappedStatsOutput,
 } from "../shared/stats";
@@ -135,75 +134,74 @@ function PaginationBar({
 
 export function DeepInsightsSection({
   data,
-  metric,
+  heroMetric,
   compact,
   palette,
   breakdownMode,
   onBreakdownModeChange,
-  workspaceToolTab,
-  onWorkspaceToolTabChange,
   tokenTrendGranularity,
   onTokenTrendGranularityChange,
   modelsTopLimit,
   onModelsTopLimitChange,
   threadsTopLimit,
   onThreadsTopLimitChange,
-  workspaceToolTopLimit,
-  onWorkspaceToolTopLimitChange,
+  workspacesTopLimit,
+  onWorkspacesTopLimitChange,
+  skillsTopLimit,
+  onSkillsTopLimitChange,
+  toolsTopLimit,
+  onToolsTopLimitChange,
   onOpenAgent,
 }: {
   data: WrappedStatsOutput;
-  metric: WrappedMetric;
+  heroMetric: WrappedMetric;
   compact: boolean;
   palette: BentoPalette;
   breakdownMode: BreakdownMode;
   onBreakdownModeChange: (mode: BreakdownMode) => void;
-  workspaceToolTab: WorkspaceToolTab;
-  onWorkspaceToolTabChange: (tab: WorkspaceToolTab) => void;
   tokenTrendGranularity: TokenTrendGranularity;
   onTokenTrendGranularityChange: (g: TokenTrendGranularity) => void;
   modelsTopLimit: TopLimit;
   onModelsTopLimitChange: (limit: TopLimit) => void;
   threadsTopLimit: TopLimit;
   onThreadsTopLimitChange: (limit: TopLimit) => void;
-  workspaceToolTopLimit: TopLimit;
-  onWorkspaceToolTopLimitChange: (limit: TopLimit) => void;
+  workspacesTopLimit: TopLimit;
+  onWorkspacesTopLimitChange: (limit: TopLimit) => void;
+  skillsTopLimit: TopLimit;
+  onSkillsTopLimitChange: (limit: TopLimit) => void;
+  toolsTopLimit: TopLimit;
+  onToolsTopLimitChange: (limit: TopLimit) => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
 }) {
   const { t } = useTranslation(messages);
   const [selectedTrendDate, setSelectedTrendDate] = useState<string | null>(null);
   const [selectedWeekday, setSelectedWeekday] = useState<number | null>(null);
+
   const [modelsPage, setModelsPage] = useState(0);
   const [threadsPage, setThreadsPage] = useState(0);
-  const [projToolsPage, setProjToolsPage] = useState(0);
+  const [workspacesPage, setWorkspacesPage] = useState(0);
+  const [skillsPage, setSkillsPage] = useState(0);
+  const [toolsPage, setToolsPage] = useState(0);
 
-  // Reset pagination independently per card when its limit/tab or dataset changes
   useEffect(() => {
     setModelsPage(0);
     setThreadsPage(0);
-    setProjToolsPage(0);
+    setWorkspacesPage(0);
+    setSkillsPage(0);
+    setToolsPage(0);
   }, [data.totalPrompts, data.tokens.total]);
 
-  useEffect(() => {
-    setModelsPage(0);
-  }, [breakdownMode, modelsTopLimit]);
-
-  useEffect(() => {
-    setThreadsPage(0);
-  }, [threadsTopLimit]);
-
-  useEffect(() => {
-    setProjToolsPage(0);
-  }, [workspaceToolTab, workspaceToolTopLimit]);
-
-  useEffect(() => {
-    setSelectedTrendDate(null);
-  }, [tokenTrendGranularity]);
+  useEffect(() => { setModelsPage(0); }, [breakdownMode, modelsTopLimit]);
+  useEffect(() => { setThreadsPage(0); }, [threadsTopLimit]);
+  useEffect(() => { setWorkspacesPage(0); }, [workspacesTopLimit]);
+  useEffect(() => { setSkillsPage(0); }, [skillsTopLimit]);
+  useEffect(() => { setToolsPage(0); }, [toolsTopLimit]);
+  useEffect(() => { setSelectedTrendDate(null); }, [tokenTrendGranularity]);
 
   const radius = compact ? 16 : 20;
   const pad = compact ? 16 : 22;
 
-  // Token Panorama values
+  // Zone 2: Token Panorama
   const tk = data.tokens;
   const tokenSegs = [
     { key: "cacheRead", label: t("tokCacheRead"), val: tk.cacheRead, color: "#34D399" },
@@ -216,8 +214,7 @@ export function DeepInsightsSection({
     1,
   );
 
-  // Multi-granularity Token trend (day / week / month / year)
-  const activeTrendList = data.tokenTrends[tokenTrendGranularity] ?? data.dailyTrend;
+  const activeTrendList = data.tokenTrends[tokenTrendGranularity] ?? data.tokenTrends.day;
   const maxTrendVal = Math.max(...activeTrendList.map((d) => d.tokens), 1);
   const selectedTrendEntry = selectedTrendDate
     ? activeTrendList.find((d) => d.date === selectedTrendDate) ?? null
@@ -230,7 +227,27 @@ export function DeepInsightsSection({
     year: t("trendYearTitle"),
   };
 
-  // Weekday chart
+  // Zone 3: Models & Agents + Usage Habits (locked to prompts)
+  const useTokensForModels = heroMetric === "tokens";
+  const sortedModels = [...data.modelsRank]
+    .sort((a, b) =>
+      useTokensForModels
+        ? b.tokens - a.tokens || b.prompts - a.prompts
+        : b.prompts - a.prompts || b.tokens - a.tokens,
+    )
+    .slice(0, modelsTopLimit);
+
+  const sortedAgents = [...data.agentsRank]
+    .sort((a, b) =>
+      useTokensForModels
+        ? b.tokens - a.tokens || b.prompts - a.prompts
+        : b.prompts - a.prompts || b.tokens - a.tokens,
+    )
+    .slice(0, modelsTopLimit);
+
+  const visibleModels = sortedModels.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
+  const visibleAgents = sortedAgents.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
+
   const wdLabels = [
     t("wdMon"),
     t("wdTue"),
@@ -240,82 +257,43 @@ export function DeepInsightsSection({
     t("wdSat"),
     t("wdSun"),
   ];
-  const wdVals = data.weekdays[metric];
-  const maxWd = Math.max(...wdVals, 0.01);
+  const wdPrompts = data.weekdays.prompts;
+  const maxWd = Math.max(...wdPrompts, 1);
   const avgDailyPrompts =
     data.activeDays > 0 ? (data.totalPrompts / data.activeDays).toFixed(1) : "0";
 
-  // Model + Agent rows vs By Agent rows
-  const sortedModels = [...data.modelsRank]
-    .sort((a, b) =>
-      metric === "tokens"
-        ? b.tokens - a.tokens || b.prompts - a.prompts
-        : metric === "hours"
-          ? b.hours - a.hours || b.prompts - a.prompts
-          : b.prompts - a.prompts || b.tokens - a.tokens,
-    )
-    .slice(0, modelsTopLimit);
-
-  const sortedAgents = [...data.agentsRank]
-    .sort((a, b) =>
-      metric === "tokens"
-        ? b.tokens - a.tokens || b.prompts - a.prompts
-        : metric === "hours"
-          ? b.hours - a.hours || b.prompts - a.prompts
-          : b.prompts - a.prompts || b.tokens - a.tokens,
-    )
-    .slice(0, modelsTopLimit);
-
-  const visibleModels = sortedModels.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
-  const visibleAgents = sortedAgents.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
-
+  // Zone 4: 4 Dedicated Independent Lists
   const cappedThreads = data.topThreads.slice(0, threadsTopLimit);
   const visibleThreads = cappedThreads.slice(
     threadsPage * PAGE_SIZE,
     (threadsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedProjects = data.topProjects.slice(0, workspaceToolTopLimit);
+  const cappedProjects = data.topProjects.slice(0, workspacesTopLimit);
   const visibleProjects = cappedProjects.slice(
-    projToolsPage * PAGE_SIZE,
-    (projToolsPage + 1) * PAGE_SIZE,
+    workspacesPage * PAGE_SIZE,
+    (workspacesPage + 1) * PAGE_SIZE,
   );
 
-  const cappedSkills = data.topSkills.slice(0, workspaceToolTopLimit);
+  const cappedSkills = data.topSkills.slice(0, skillsTopLimit);
   const visibleSkills = cappedSkills.slice(
-    projToolsPage * PAGE_SIZE,
-    (projToolsPage + 1) * PAGE_SIZE,
+    skillsPage * PAGE_SIZE,
+    (skillsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedTools = data.topTools.slice(0, workspaceToolTopLimit);
+  const cappedTools = data.topTools.slice(0, toolsTopLimit);
   const visibleTools = cappedTools.slice(
-    projToolsPage * PAGE_SIZE,
-    (projToolsPage + 1) * PAGE_SIZE,
+    toolsPage * PAGE_SIZE,
+    (toolsPage + 1) * PAGE_SIZE,
   );
 
   const maxProj = Math.max(...data.topProjects.map((p) => p.prompts), 1);
   const maxSkill = Math.max(...data.topSkills.map((sk) => sk.calls), 1);
   const maxTool = Math.max(...data.topTools.map((tl) => tl.calls), 1);
 
-  const metricNameLabel =
-    metric === "tokens"
-      ? t("metricTokens")
-      : metric === "hours"
-        ? t("metricHours")
-        : t("metricPrompts");
-
-  const formatWeekdayVal = (val: number): string => {
-    if (val <= 0) return "";
-    if (metric === "tokens") return formatTokensCompact(val);
-    if (metric === "hours") return `${val}h`;
-    return String(val);
-  };
-
   const tokenSourcesNote =
     tk.sources.length > 0
-      ? `${t("secTokenLocalNote")} · ${tk.sources.join(" · ")}${
-          tk.localOnlyInAllHosts ? ` (${t("secTokenAllHostsHint")})` : ""
-        }`
+      ? `${t("secTokenLocalNote")} · ${tk.sources.join(" · ")}`
       : t("secTokenLocalNote");
 
   const trendChartHeight = compact ? 148 : 192;
@@ -323,7 +301,7 @@ export function DeepInsightsSection({
 
   return (
     <View style={{ gap: compact ? 12 : 14, marginTop: 4 }}>
-      {/* SECTION 2: Token Usage & Multi-Granularity Trend */}
+      {/* ZONE 2: Token Usage & Multi-Granularity Trend */}
       <View
         style={{
           flexDirection: "row",
@@ -358,7 +336,7 @@ export function DeepInsightsSection({
           gap: compact ? 16 : 20,
         }}
       >
-        {/* Top Tier: Explicit Total Tokens + Cache Hit + Breakdown Bar */}
+        {/* Top Tier: Total Tokens + Cache Hit + Breakdown */}
         <View style={{ gap: 10 }}>
           <View
             style={{
@@ -415,7 +393,6 @@ export function DeepInsightsSection({
             <Text style={{ color: palette.tokenCardMuted, fontSize: 12 }}>{t("tokenSub")}</Text>
           </View>
 
-          {/* Full-width 4-segment bar */}
           <View
             style={{
               height: 12,
@@ -443,7 +420,6 @@ export function DeepInsightsSection({
               : null}
           </View>
 
-          {/* 4-column inline breakdown */}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: compact ? 10 : 18 }}>
             {tokenSegs.map((s) => (
               <View
@@ -458,18 +434,8 @@ export function DeepInsightsSection({
                 }}
               >
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
-                  <View
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: 3,
-                      backgroundColor: s.color,
-                    }}
-                  />
-                  <Text
-                    numberOfLines={1}
-                    style={{ color: palette.tokenCardMuted, fontSize: 12, flexShrink: 1 }}
-                  >
+                  <View style={{ width: 8, height: 8, borderRadius: 3, backgroundColor: s.color }} />
+                  <Text numberOfLines={1} style={{ color: palette.tokenCardMuted, fontSize: 12, flexShrink: 1 }}>
                     {s.label}
                   </Text>
                 </View>
@@ -481,10 +447,9 @@ export function DeepInsightsSection({
           </View>
         </View>
 
-        {/* Divider */}
         <View style={{ height: 1, backgroundColor: "rgba(255,255,255,0.08)" }} />
 
-        {/* Bottom Tier: Full-width Large Token Trend Chart (Day / Week / Month / Year) */}
+        {/* Bottom Tier: Full-width Token Trend (Day / Week / Month / Year) */}
         <View style={{ gap: 12 }}>
           <View
             style={{
@@ -506,7 +471,6 @@ export function DeepInsightsSection({
               </Text>
             </View>
 
-            {/* Day | Week | Month | Year switcher */}
             <View
               style={{
                 flexDirection: "row",
@@ -572,9 +536,7 @@ export function DeepInsightsSection({
                 <Pressable
                   key={d.date}
                   accessibilityRole="button"
-                  onPress={() =>
-                    setSelectedTrendDate((prev) => (prev === d.date ? null : d.date))
-                  }
+                  onPress={() => setSelectedTrendDate((prev) => (prev === d.date ? null : d.date))}
                   style={{
                     flex: 1,
                     height: "100%",
@@ -624,7 +586,7 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* SECTION 3: Deep Insights Header */}
+      {/* ZONE 3: Models & Usage Habits */}
       <Text
         style={{
           color: palette.headerMuted,
@@ -636,12 +598,11 @@ export function DeepInsightsSection({
           marginTop: 4,
         }}
       >
-        {t("secDeepTitle")}
+        {t("secModelsHabitsTitle")}
       </Text>
 
-      {/* Row 1: Models & Agents + Usage Habits */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
-        {/* Card A: Models & Agents Breakdown */}
+        {/* Card 3A: Models & Agents Breakdown */}
         <View
           style={{
             flex: compact ? undefined : 1.18,
@@ -717,15 +678,14 @@ export function DeepInsightsSection({
             ) : (
               <View style={{ gap: 12 }}>
                 {visibleModels.map((row) => {
-                  const pct =
-                    metric === "tokens"
-                      ? row.pctTokens
-                      : metric === "hours"
-                        ? row.pctHours
-                        : row.pctPrompts;
+                  const pct = useTokensForModels ? row.pctTokens : row.pctPrompts;
                   const barColor = getProviderBarColor(row.providerFamily);
                   const secondaryParts: string[] = [];
-                  if (row.prompts > 0) secondaryParts.push(`${row.prompts}p`);
+                  if (row.prompts > 0) {
+                    secondaryParts.push(
+                      t("timesUnitShort") ? `${row.prompts}${t("timesUnitShort")}` : `${row.prompts}p`,
+                    );
+                  }
                   if (row.hours > 0) secondaryParts.push(`${row.hours}h`);
                   if (row.sessions > 0) secondaryParts.push(`${row.sessions} ${t("sessionsUnit")}`);
 
@@ -749,14 +709,7 @@ export function DeepInsightsSection({
                             flexWrap: "wrap",
                           }}
                         >
-                          <View
-                            style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: 3,
-                              backgroundColor: barColor,
-                            }}
-                          />
+                          <View style={{ width: 8, height: 8, borderRadius: 3, backgroundColor: barColor }} />
                           <View
                             style={{
                               paddingHorizontal: 6,
@@ -765,24 +718,15 @@ export function DeepInsightsSection({
                               backgroundColor: palette.insightSubBg,
                             }}
                           >
-                            <Text
-                              style={{
-                                color: palette.insightMuted,
-                                fontSize: 10.5,
-                                fontWeight: "700",
-                              }}
-                            >
+                            <Text style={{ color: palette.insightMuted, fontSize: 10.5, fontWeight: "700" }}>
                               {row.agentLabel}
                             </Text>
                           </View>
-                          <Text
-                            numberOfLines={1}
-                            style={{ color: palette.insightFg, fontSize: 13, fontWeight: "700" }}
-                          >
+                          <Text numberOfLines={1} style={{ color: palette.insightFg, fontSize: 13, fontWeight: "700" }}>
                             {row.name}
                           </Text>
                           <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                            {`${row.days}d`}
+                            {`${row.days}${t("dayUnitShort")}`}
                           </Text>
                         </View>
 
@@ -796,13 +740,7 @@ export function DeepInsightsSection({
                                 backgroundColor: palette.cacheBadgeBg,
                               }}
                             >
-                              <Text
-                                style={{
-                                  color: palette.cacheBadgeFg,
-                                  fontSize: 10.5,
-                                  fontWeight: "700",
-                                }}
-                              >
+                              <Text style={{ color: palette.cacheBadgeFg, fontSize: 10.5, fontWeight: "700" }}>
                                 {`${row.cacheHitPct}% hit`}
                               </Text>
                             </View>
@@ -854,15 +792,14 @@ export function DeepInsightsSection({
           ) : (
             <View style={{ gap: 12 }}>
               {visibleAgents.map((row) => {
-                const pct =
-                  metric === "tokens"
-                    ? row.pctTokens
-                    : metric === "hours"
-                      ? row.pctHours
-                      : row.pctPrompts;
+                const pct = useTokensForModels ? row.pctTokens : row.pctPrompts;
                 const barColor = getProviderBarColor(row.providerFamily);
                 const secondaryParts: string[] = [];
-                if (row.prompts > 0) secondaryParts.push(`${row.prompts}p`);
+                if (row.prompts > 0) {
+                  secondaryParts.push(
+                    t("timesUnitShort") ? `${row.prompts}${t("timesUnitShort")}` : `${row.prompts}p`,
+                  );
+                }
                 if (row.hours > 0) secondaryParts.push(`${row.hours}h`);
                 if (row.sessions > 0) secondaryParts.push(`${row.sessions} ${t("sessionsUnit")}`);
 
@@ -878,19 +815,12 @@ export function DeepInsightsSection({
                       }}
                     >
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                        <View
-                          style={{
-                            width: 9,
-                            height: 9,
-                            borderRadius: 3,
-                            backgroundColor: barColor,
-                          }}
-                        />
+                        <View style={{ width: 9, height: 9, borderRadius: 3, backgroundColor: barColor }} />
                         <Text style={{ color: palette.insightFg, fontSize: 13.5, fontWeight: "700" }}>
                           {row.agentLabel}
                         </Text>
                         <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                          {`${row.days}d`}
+                          {`${row.days}${t("dayUnitShort")}`}
                         </Text>
                       </View>
 
@@ -904,13 +834,7 @@ export function DeepInsightsSection({
                               backgroundColor: palette.cacheBadgeBg,
                             }}
                           >
-                            <Text
-                              style={{
-                                color: palette.cacheBadgeFg,
-                                fontSize: 10.5,
-                                fontWeight: "700",
-                              }}
-                            >
+                            <Text style={{ color: palette.cacheBadgeFg, fontSize: 10.5, fontWeight: "700" }}>
                               {`${row.cacheHitPct}% hit`}
                             </Text>
                           </View>
@@ -959,7 +883,7 @@ export function DeepInsightsSection({
           )}
         </View>
 
-        {/* Card B: Usage Habits & Weekday Distribution */}
+        {/* Card 3B: Usage Habits (locked to prompts) */}
         <View
           style={{
             flex: compact ? undefined : 0.82,
@@ -986,26 +910,13 @@ export function DeepInsightsSection({
             </Text>
             <Text style={{ color: palette.insightMuted, fontSize: 11.5, fontWeight: "600" }}>
               {selectedWeekday !== null
-                ? `${wdLabels[selectedWeekday]} · ${
-                    metric === "tokens"
-                      ? `${formatTokensCompact(wdVals[selectedWeekday] ?? 0)} tokens`
-                      : metric === "hours"
-                        ? `${wdVals[selectedWeekday] ?? 0}h`
-                        : `${wdVals[selectedWeekday] ?? 0} ${t("promptsUnitShort")}`
-                  }`
-                : `${t("rhythmSubPrefix")} · ${metricNameLabel}`}
+                ? `${wdLabels[selectedWeekday]} · ${wdPrompts[selectedWeekday] ?? 0} ${t("promptsUnitShort")}`
+                : t("rhythmSub")}
             </Text>
           </View>
 
           <View style={{ flexDirection: "row", gap: 8 }}>
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: palette.insightSubBg,
-                borderRadius: 12,
-                padding: 10,
-              }}
-            >
+            <View style={{ flex: 1, backgroundColor: palette.insightSubBg, borderRadius: 12, padding: 10 }}>
               <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
                 {`${data.currentStreak} ${t("dayUnitShort")}`.trim()}
               </Text>
@@ -1013,14 +924,7 @@ export function DeepInsightsSection({
                 {t("streakCurrent")}
               </Text>
             </View>
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: palette.insightSubBg,
-                borderRadius: 12,
-                padding: 10,
-              }}
-            >
+            <View style={{ flex: 1, backgroundColor: palette.insightSubBg, borderRadius: 12, padding: 10 }}>
               <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
                 {`${data.longestStreak} ${t("dayUnitShort")}`.trim()}
               </Text>
@@ -1028,14 +932,7 @@ export function DeepInsightsSection({
                 {t("streakBest")}
               </Text>
             </View>
-            <View
-              style={{
-                flex: 1,
-                backgroundColor: palette.insightSubBg,
-                borderRadius: 12,
-                padding: 10,
-              }}
-            >
+            <View style={{ flex: 1, backgroundColor: palette.insightSubBg, borderRadius: 12, padding: 10 }}>
               <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
                 {t("timesUnitShort") ? `${avgDailyPrompts} ${t("timesUnitShort")}` : avgDailyPrompts}
               </Text>
@@ -1046,11 +943,10 @@ export function DeepInsightsSection({
           </View>
 
           <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, height: 118 }}>
-            {wdVals.map((val, idx) => {
+            {wdPrompts.map((val, idx) => {
               const isPeak = val > 0 && val === maxWd;
               const barH = val > 0 ? Math.max(10, Math.round((val / maxWd) * 70)) : 5;
               const isSelected = selectedWeekday === idx;
-              const topLabel = formatWeekdayVal(val);
               return (
                 <Pressable
                   key={idx}
@@ -1073,7 +969,7 @@ export function DeepInsightsSection({
                       fontWeight: isPeak ? "700" : "500",
                     }}
                   >
-                    {topLabel}
+                    {val > 0 ? String(val) : ""}
                   </Text>
                   <View
                     style={{
@@ -1094,12 +990,27 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* Row 2: Top N Threads + Top N Workspaces / Extension Tools */}
+      {/* ZONE 4: 4 Dedicated Independent Cards (Threads · Workspaces · Skills · Ext Tools) */}
+      <Text
+        style={{
+          color: palette.headerMuted,
+          fontSize: 12,
+          fontWeight: "800",
+          letterSpacing: 0.6,
+          textTransform: "uppercase",
+          paddingHorizontal: 2,
+          marginTop: 4,
+        }}
+      >
+        {t("secDetailsTitle")}
+      </Text>
+
+      {/* Zone 4 Row A: Top Threads | Top Workspaces */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
-        {/* Card C: Top Threads (Paginated) */}
+        {/* Card 4A: Top Threads */}
         <View
           style={{
-            flex: compact ? undefined : 1.05,
+            flex: compact ? undefined : 1,
             backgroundColor: palette.insightBg,
             borderRadius: radius,
             padding: pad,
@@ -1119,7 +1030,7 @@ export function DeepInsightsSection({
           >
             <View style={{ gap: 2 }}>
               <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-                {`${t("topThreadsCard")} Top ${threadsTopLimit}`}
+                {t("topThreadsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>{t("topThreadsSub")}</Text>
             </View>
@@ -1138,7 +1049,7 @@ export function DeepInsightsSection({
                 const rank = threadsPage * PAGE_SIZE + idx + 1;
                 return (
                   <Pressable
-                    key={`${th.serverId ?? "local"}:${th.agentId}`}
+                    key={th.agentId}
                     accessibilityRole="button"
                     disabled={!onOpenAgent}
                     onPress={() => onOpenAgent?.(th.agentId, th.serverId ?? undefined)}
@@ -1168,28 +1079,18 @@ export function DeepInsightsSection({
                       </Text>
                     </View>
                     <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600" }}
-                      >
+                      <Text numberOfLines={1} style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600" }}>
                         {th.title}
                       </Text>
-                      <Text
-                        numberOfLines={1}
-                        style={{ color: palette.insightMuted, fontSize: 11, marginTop: 1 }}
-                      >
-                        {`${th.agentLabel} · ${th.model}${
-                          data.includedHostLabels.length > 1 ? ` · ${th.hostLabel}` : ""
-                        }`}
+                      <Text numberOfLines={1} style={{ color: palette.insightMuted, fontSize: 11, marginTop: 1 }}>
+                        {`${th.agentLabel} · ${th.model}`}
                       </Text>
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                       <Text style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "700" }}>
                         {`${th.prompts} ${t("promptsUnitShort")}`}
                       </Text>
-                      {onOpenAgent ? (
-                        <Icon name="ArrowUpRight" size={13} color={palette.insightMuted} />
-                      ) : null}
+                      {onOpenAgent ? <Icon name="ArrowUpRight" size={13} color={palette.insightMuted} /> : null}
                     </View>
                   </Pressable>
                 );
@@ -1205,10 +1106,10 @@ export function DeepInsightsSection({
           )}
         </View>
 
-        {/* Card D: Top N Workspaces / Skills / Extension Tools (Paginated) */}
+        {/* Card 4B: Top Workspaces */}
         <View
           style={{
-            flex: compact ? undefined : 0.95,
+            flex: compact ? undefined : 1,
             backgroundColor: palette.insightBg,
             borderRadius: radius,
             padding: pad,
@@ -1228,181 +1129,197 @@ export function DeepInsightsSection({
           >
             <View style={{ gap: 2 }}>
               <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-                {workspaceToolTab === "workspaces"
-                  ? t("workspacesCard")
-                  : workspaceToolTab === "skills"
-                    ? t("skillsCard")
-                    : t("toolsCard")}
+                {t("workspacesCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {workspaceToolTab === "workspaces"
-                  ? `${data.topProjects.length} ${t("workspacesCountUnit")}`
-                  : workspaceToolTab === "skills"
-                    ? `${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")}`
-                    : `${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
+                {`${data.topProjects.length} ${t("workspacesCountUnit")}`}
               </Text>
             </View>
-
-            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-              <TopLimitPills
-                value={workspaceToolTopLimit}
-                palette={palette}
-                onChange={onWorkspaceToolTopLimitChange}
-              />
-              <View
-                style={{
-                  flexDirection: "row",
-                  padding: 2,
-                  borderRadius: 8,
-                  backgroundColor: palette.pillGroupBg,
-                  gap: 2,
-                }}
-              >
-                {(["workspaces", "skills", "tools"] as const).map((tab) => {
-                  const active = workspaceToolTab === tab;
-                  const lbl =
-                    tab === "workspaces"
-                      ? t("tabWorkspaces")
-                      : tab === "skills"
-                        ? t("tabSkills")
-                        : t("tabTools");
-                  return (
-                    <Pressable
-                      key={tab}
-                      accessibilityRole="button"
-                      onPress={() => onWorkspaceToolTabChange(tab)}
-                      style={{
-                        paddingHorizontal: 8,
-                        paddingVertical: 4,
-                        borderRadius: 6,
-                        backgroundColor: active ? palette.pillActiveBg : "transparent",
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: active ? palette.pillActiveFg : palette.pillInactiveFg,
-                          fontSize: 11,
-                          fontWeight: "600",
-                        }}
-                      >
-                        {lbl}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
+            <TopLimitPills
+              value={workspacesTopLimit}
+              palette={palette}
+              onChange={onWorkspacesTopLimitChange}
+            />
           </View>
 
-          {workspaceToolTab === "workspaces" ? (
-            visibleProjects.length === 0 ? (
-              <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
-            ) : (
-              <View style={{ gap: 10 }}>
-                {visibleProjects.map((proj) => (
-                  <View key={proj.name} style={{ gap: 4 }}>
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600", flex: 1 }}
-                      >
-                        {proj.name}
-                      </Text>
-                      <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "600" }}>
-                        {`${proj.prompts.toLocaleString()} ${t("promptsUnitShort")}`}
-                      </Text>
-                    </View>
+          {visibleProjects.length === 0 ? (
+            <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {visibleProjects.map((proj) => (
+                <View key={proj.name} style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+                    <Text numberOfLines={1} style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                      {proj.name}
+                    </Text>
+                    <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "600" }}>
+                      {`${proj.prompts.toLocaleString()} ${t("promptsUnitShort")}`}
+                    </Text>
+                  </View>
+                  <View
+                    style={{
+                      height: 6,
+                      borderRadius: 999,
+                      backgroundColor: palette.insightSubBg,
+                      overflow: "hidden",
+                    }}
+                  >
                     <View
                       style={{
-                        height: 6,
+                        height: "100%",
+                        width: `${Math.max(4, Math.round((proj.prompts / maxProj) * 100))}%`,
                         borderRadius: 999,
-                        backgroundColor: palette.insightSubBg,
-                        overflow: "hidden",
+                        backgroundColor: "#F08754",
                       }}
-                    >
-                      <View
-                        style={{
-                          height: "100%",
-                          width: `${Math.max(4, Math.round((proj.prompts / maxProj) * 100))}%`,
-                          borderRadius: 999,
-                          backgroundColor: "#F08754",
-                        }}
-                      />
-                    </View>
+                    />
                   </View>
-                ))}
-                <PaginationBar
-                  page={projToolsPage}
-                  totalItems={cappedProjects.length}
-                  palette={palette}
-                  itemsUnit={t("itemsCountUnit")}
-                  onChange={setProjToolsPage}
-                />
-              </View>
-            )
-          ) : workspaceToolTab === "skills" ? (
-            visibleSkills.length === 0 ? (
-              <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
-                {t("noSkillsHint")}
+                </View>
+              ))}
+              <PaginationBar
+                page={workspacesPage}
+                totalItems={cappedProjects.length}
+                palette={palette}
+                itemsUnit={t("itemsCountUnit")}
+                onChange={setWorkspacesPage}
+              />
+            </View>
+          )}
+        </View>
+      </View>
+
+      {/* Zone 4 Row B: Skills Used | MCP & Extension Tools */}
+      <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
+        {/* Card 4C: Skills Used */}
+        <View
+          style={{
+            flex: compact ? undefined : 1,
+            backgroundColor: palette.insightBg,
+            borderRadius: radius,
+            padding: pad,
+            borderWidth: 1,
+            borderColor: palette.insightBorder,
+            gap: 12,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
+                {t("skillsCard")}
               </Text>
-            ) : (
-              <View style={{ gap: 10 }}>
-                {visibleSkills.map((sk) => (
-                  <View key={sk.name} style={{ gap: 4 }}>
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
-                        <View
-                          style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1.5,
-                            borderRadius: 5,
-                            backgroundColor: "rgba(167, 139, 250, 0.16)",
-                          }}
-                        >
-                          <Text style={{ color: "#A78BFA", fontSize: 10, fontWeight: "700" }}>
-                            SKILL
-                          </Text>
-                        </View>
-                        <Text
-                          numberOfLines={1}
-                          style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}
-                        >
-                          {sk.name}
-                        </Text>
-                      </View>
-                      <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "700" }}>
-                        {`${sk.calls.toLocaleString()}${t("timesUnitShort") ? ` ${t("timesUnitShort")}` : ""} · ${sk.sessions} ${t("sessionsUnit")}`}
-                      </Text>
-                    </View>
-                    <View
-                      style={{
-                        height: 6,
-                        borderRadius: 999,
-                        backgroundColor: palette.insightSubBg,
-                        overflow: "hidden",
-                      }}
-                    >
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+                {`${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")}`}
+              </Text>
+            </View>
+            <TopLimitPills
+              value={skillsTopLimit}
+              palette={palette}
+              onChange={onSkillsTopLimitChange}
+            />
+          </View>
+
+          {visibleSkills.length === 0 ? (
+            <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
+              {t("noSkillsHint")}
+            </Text>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {visibleSkills.map((sk) => (
+                <View key={sk.name} style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
                       <View
                         style={{
-                          height: "100%",
-                          width: `${Math.max(4, Math.round((sk.calls / maxSkill) * 100))}%`,
-                          borderRadius: 999,
-                          backgroundColor: "#A78BFA",
+                          paddingHorizontal: 6,
+                          paddingVertical: 1.5,
+                          borderRadius: 5,
+                          backgroundColor: "rgba(167, 139, 250, 0.16)",
                         }}
-                      />
+                      >
+                        <Text style={{ color: "#A78BFA", fontSize: 10, fontWeight: "700" }}>SKILL</Text>
+                      </View>
+                      <Text numberOfLines={1} style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>
+                        {sk.name}
+                      </Text>
                     </View>
+                    <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "700" }}>
+                      {`${sk.calls.toLocaleString()}${t("timesUnitShort") ? ` ${t("timesUnitShort")}` : ""} · ${sk.sessions} ${t("sessionsUnit")}`}
+                    </Text>
                   </View>
-                ))}
-                <PaginationBar
-                  page={projToolsPage}
-                  totalItems={cappedSkills.length}
-                  palette={palette}
-                  itemsUnit={t("itemsCountUnit")}
-                  onChange={setProjToolsPage}
-                />
-              </View>
-            )
-          ) : visibleTools.length === 0 ? (
+                  <View
+                    style={{
+                      height: 6,
+                      borderRadius: 999,
+                      backgroundColor: palette.insightSubBg,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <View
+                      style={{
+                        height: "100%",
+                        width: `${Math.max(4, Math.round((sk.calls / maxSkill) * 100))}%`,
+                        borderRadius: 999,
+                        backgroundColor: "#A78BFA",
+                      }}
+                    />
+                  </View>
+                </View>
+              ))}
+              <PaginationBar
+                page={skillsPage}
+                totalItems={cappedSkills.length}
+                palette={palette}
+                itemsUnit={t("itemsCountUnit")}
+                onChange={setSkillsPage}
+              />
+            </View>
+          )}
+        </View>
+
+        {/* Card 4D: MCP & Extension Tools */}
+        <View
+          style={{
+            flex: compact ? undefined : 1,
+            backgroundColor: palette.insightBg,
+            borderRadius: radius,
+            padding: pad,
+            borderWidth: 1,
+            borderColor: palette.insightBorder,
+            gap: 12,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
+                {t("toolsCard")}
+              </Text>
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+                {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
+              </Text>
+            </View>
+            <TopLimitPills
+              value={toolsTopLimit}
+              palette={palette}
+              onChange={onToolsTopLimitChange}
+            />
+          </View>
+
+          {visibleTools.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
               {t("noCustomToolsHint")}
             </Text>
@@ -1430,10 +1347,7 @@ export function DeepInsightsSection({
                             </Text>
                           </View>
                         ) : null}
-                        <Text
-                          numberOfLines={1}
-                          style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}
-                        >
+                        <Text numberOfLines={1} style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>
                           {shortName}
                         </Text>
                       </View>
@@ -1464,11 +1378,11 @@ export function DeepInsightsSection({
                 );
               })}
               <PaginationBar
-                page={projToolsPage}
+                page={toolsPage}
                 totalItems={cappedTools.length}
                 palette={palette}
                 itemsUnit={t("itemsCountUnit")}
-                onChange={setProjToolsPage}
+                onChange={setToolsPage}
               />
             </View>
           )}

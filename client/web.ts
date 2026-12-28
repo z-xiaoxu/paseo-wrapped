@@ -269,9 +269,9 @@ export function exportWrappedPosterPng(
   ctx.font = `500 30px ${fontSans}`;
   ctx.fillText(labels.busiestLabel, rightX + 44, r2y + 168);
 
-  // 24h Bars
-  const hourly = data.hourly[metric];
-  const bh = data.busiestHour[metric];
+  // 24h Bars (locked to prompts)
+  const hourly = data.hourly.prompts;
+  const bh = data.busiestHour.prompts;
   const maxHr = Math.max(...hourly, 0.01);
   const hbW = 540;
   const hbH = rowH - 84;
@@ -331,12 +331,12 @@ export function exportWrappedPosterPng(
   const hmH = 7 * cellSz + 6 * cellGap;
   const hmX = rightX + rightW - hmW - 44;
   const hmY = r4y + (rowH - hmH) / 2;
-  const maxHm = Math.max(...data.heatmap.map((c) => c[metric]), 0.01);
+  const maxHm = Math.max(...data.heatmap.map((c) => c.prompts), 0.01);
 
   data.heatmap.forEach((cell, i) => {
     const col = Math.floor(i / 7);
     const row = i % 7;
-    const val = cell[metric];
+    const val = cell.prompts;
     let lv = 0;
     if (val > 0) {
       const r = val / maxHm;

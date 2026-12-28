@@ -69,14 +69,14 @@ export function formatHourLabel(hour: number, locale: string): string {
 export function DrilldownModal({
   kind,
   data,
-  metric,
+  heroMetric,
   theme,
   onClose,
   onOpenAgent,
 }: {
   kind: DrilldownKind;
   data: WrappedStatsOutput;
-  metric: WrappedMetric;
+  heroMetric: WrappedMetric;
   theme: PluginHostProps["theme"];
   onClose: () => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
@@ -102,28 +102,14 @@ export function DrilldownModal({
       if (data.modelsRank.length === 0) {
         return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("noData")}</Text>;
       }
-      const sorted = [...data.modelsRank].sort((a, b) =>
-        metric === "tokens"
-          ? b.tokens - a.tokens
-          : metric === "hours"
-            ? b.hours - a.hours
-            : b.prompts - a.prompts,
-      );
       return (
         <View style={{ gap: 12 }}>
-          {sorted.map((m) => {
-            const pct =
-              metric === "tokens"
-                ? m.pctTokens
-                : metric === "hours"
-                  ? m.pctHours
-                  : m.pctPrompts;
+          {data.modelsRank.slice(0, 10).map((m) => {
+            const pct = heroMetric === "tokens" ? m.pctTokens : m.pctPrompts;
             const summary =
-              metric === "tokens"
+              heroMetric === "tokens" && m.tokens > 0
                 ? `${formatTokensCompact(m.tokens)} (${pct}%)`
-                : metric === "hours"
-                  ? `${m.hours}h (${pct}%)`
-                  : `${m.prompts.toLocaleString()} (${pct}%)`;
+                : `${m.prompts.toLocaleString()} ${t("promptsUnitShort")} (${m.pctPrompts}%)`;
             return (
               <View key={m.key} style={{ gap: 5 }}>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
@@ -133,7 +119,7 @@ export function DrilldownModal({
                   >
                     {`${m.agentLabel} · ${m.name}`}
                     <Text style={{ color: theme.colors.foregroundMuted, fontWeight: "400" }}>
-                      {` · ${m.days}d`}
+                      {` · ${m.days}${t("dayUnitShort")}`}
                     </Text>
                   </Text>
                   <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500" }}>
@@ -169,12 +155,7 @@ export function DrilldownModal({
         <View>
           <KvRow label={t("kvPeakConcurrent")} value={`${data.peakConcurrent.count}`} theme={theme} />
           <KvRow label={t("kvOccurredAt")} value={data.peakConcurrent.at ?? "—"} theme={theme} />
-          <KvRow
-            label={t("kvIncludedHosts")}
-            value={data.includedHostLabels.join(", ") || data.hostLabel}
-            theme={theme}
-            last
-          />
+          <KvRow label={t("kvHost")} value={data.hostLabel} theme={theme} last />
         </View>
       );
     }
@@ -190,17 +171,16 @@ export function DrilldownModal({
     }
 
     if (kind === "busiest") {
-      const bh = data.busiestHour[metric];
-      const val =
-        metric === "tokens"
-          ? `${formatTokensCompact(data.hourly.tokens[bh] ?? 0)} tokens`
-          : metric === "hours"
-            ? `${data.hourly.hours[bh] ?? 0}h`
-            : `${(data.hourly.prompts[bh] ?? 0).toLocaleString()} prompts`;
+      const bh = data.busiestHour.prompts;
       return (
         <View>
           <KvRow label={t("kvPeakHour")} value={formatHourLabel(bh, locale)} theme={theme} />
-          <KvRow label={t("kvPeakHourVal")} value={val} theme={theme} last />
+          <KvRow
+            label={t("kvPeakHourVal")}
+            value={`${(data.hourly.prompts[bh] ?? 0).toLocaleString()} ${t("promptsUnitShort")}`}
+            theme={theme}
+            last
+          />
         </View>
       );
     }
@@ -233,7 +213,7 @@ export function DrilldownModal({
             <KvRow label={t("kvThreadTurns")} value={lt.prompts.toLocaleString()} theme={theme} />
             <KvRow label={t("kvThreadTitle")} value={lt.title ?? "—"} theme={theme} />
             <KvRow label={t("kvThreadModel")} value={modelAgent} theme={theme} />
-            <KvRow label={t("kvThreadHost")} value={lt.hostLabel ?? data.hostLabel} theme={theme} last />
+            <KvRow label={t("kvHost")} value={lt.hostLabel ?? data.hostLabel} theme={theme} last />
           </View>
           {lt.agentId && onOpenAgent ? (
             <Pressable
