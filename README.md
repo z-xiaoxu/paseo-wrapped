@@ -7,7 +7,7 @@ A Bento-style usage retrospective plugin for [Paseo](https://paseo.sh) — cover
 ## Features
 
 - **Zone 1 · Overview (7-Card Wrapped Bento Poster)**: Main model & weekly/daily provider mix, peak concurrent agents, peak agent hours in one day, busiest hour (24h prompt distribution), total prompts, longest thread, and 12-week activity heatmap.
-- **Zone 2 · Resource Consumption (Token Panorama & Trends)**: Reads local CLI logs from Antigravity, Codex, Pi, and Claude Code for exact Cache Read / Input / Output / Reasoning totals, cache hit rate, and a full-width trend chart supporting **Day / Week / Month / Year** granularities.
+- **Zone 2 · Resource Consumption (Token Panorama & Trends)**: Reads local CLI logs from Antigravity, Codex, Pi, and Claude Code (and SSH-connected remote daemons in `All Hosts` mode) for exact Cache Read / Input / Output / Reasoning totals, cache hit rate, and a full-width trend chart supporting **Day / Week / Month / Year** granularities.
 - **Zone 3 · Models & Usage Habits**:
   - **Models & Agents**: Every row shows Agent + Model with cache hit %, tokens, prompts, hours, and sessions, plus a `Model + Agent` / `By Agent` toggle.
   - **Usage Habits**: Current streak, best streak, average prompts per active day, and Mon–Sun prompt chart.

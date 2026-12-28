@@ -176,13 +176,11 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const compact = layout.compact;
 
   // Locked, unambiguous semantics:
-  // - In All Hosts merged mode, Hero & model ranking use Prompts so all fused hosts contribute evenly
-  // - In Local mode, Hero & model ranking prefer Tokens (falling back to Prompts when no CLI token logs exist)
+  // - Hero & model ranking use Tokens whenever all included hosts have CLI token logs fused
+  // - Falls back to Prompts if no token logs exist or if some remote hosts lack SSH token log access
   // - Busiest hour & heatmap stay locked to Prompts
-  const isMultiHostMerged =
-    data !== undefined && data.scope === "all" && data.includedHostLabels.length > 1;
   const heroMetric: WrappedMetric =
-    !isMultiHostMerged && data && data.tokens.total > 0 ? "tokens" : "prompts";
+    data && data.tokens.total > 0 && !data.tokens.localOnlyInAllHosts ? "tokens" : "prompts";
 
   const availableMonths = data?.availableMonths ?? [];
   const displayedMonth =

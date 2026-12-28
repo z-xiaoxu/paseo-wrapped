@@ -3,6 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { aggregateWrappedStats } from "./server/aggregator";
 import { readLocalHostData } from "./server/local-store";
 import { fetchAllOnlineRemoteHosts } from "./server/remote-store";
+import { fetchAllRemoteTokenEvents } from "./server/remote-token-store";
 import { readLocalTokenEvents } from "./server/token-store";
 import { getWrappedStatsRpc, wrappedPrefsSettings } from "./shared/stats";
 
@@ -11,7 +12,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(getWrappedStatsRpc, async (input, { paseo }) => {
     let selfServerId: string | null = null;
     let selfLabel = os.hostname();
-    const onlineRemotes: Array<{ serverId: string; label: string }> = [];
+    const onlineRemotes: Array<{
+      serverId: string;
+      label: string;
+      targetDescription: string;
+    }> = [];
 
     try {
       const dir = await paseo.hosts.list();
@@ -22,6 +27,7 @@ export default function contribute(server: PluginServerContext) {
           onlineRemotes.push({
             serverId: h.serverId,
             label: h.label || h.serverId.slice(0, 12),
+            targetDescription: h.targetDescription || "",
           });
         }
       }
@@ -30,18 +36,28 @@ export default function contribute(server: PluginServerContext) {
     }
 
     const localData = readLocalHostData(selfServerId, selfLabel);
-    const { events: tokenEvents, sources: tokenSources } = readLocalTokenEvents();
+    const localTokens = readLocalTokenEvents();
     const datasets = [localData];
+    const tokenEvents = [...localTokens.events];
+    const tokenSourceSet = new Set<string>(localTokens.sources);
+    let tokenHostCount = 1;
 
     if (input.scope === "all" && onlineRemotes.length > 0) {
-      const remoteDatasets = await fetchAllOnlineRemoteHosts(paseo, onlineRemotes);
+      const [remoteDatasets, remoteTokens] = await Promise.all([
+        fetchAllOnlineRemoteHosts(paseo, onlineRemotes),
+        fetchAllRemoteTokenEvents(onlineRemotes),
+      ]);
       datasets.push(...remoteDatasets);
+      for (const ev of remoteTokens.events) tokenEvents.push(ev);
+      for (const src of remoteTokens.sources) tokenSourceSet.add(src);
+      tokenHostCount += remoteTokens.succeededHosts;
     }
 
     return aggregateWrappedStats({
       datasets,
       tokenEvents,
-      tokenSources,
+      tokenSources: Array.from(tokenSourceSet),
+      tokenHostCount,
       scope: input.scope,
       range: input.range,
       month: input.month,

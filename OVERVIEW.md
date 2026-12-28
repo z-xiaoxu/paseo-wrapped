@@ -4,7 +4,7 @@ Paseo Wrapped adds a single-screen usage retrospective to Paseo, displaying your
 
 The server side reads the selected Paseo daemon's local SQLite database (`paseo.db`) and agent metadata files (`agents/`) in read-only mode to aggregate prompt counts, turn intervals, concurrency peaks, active days, top threads, workspaces, skills (detected from `SKILL.md` reads), and MCP/extension tool calls (with generic built-in file, shell, web, and harness tools filtered out). It also reads local session logs from installed coding-agent CLIs on that daemon host to report token totals, cache hit rates, and daily, weekly, monthly, and yearly token trends.
 
-When you select **All Hosts**, the plugin queries online connected hosts through the Paseo SDK to merge prompts, agent hours, peak concurrency, active days, top threads, workspaces, skills, and MCP/extension tool calls across hosts.
+When you select **All Hosts**, the plugin queries online connected hosts through the Paseo SDK to merge prompts, agent hours, peak concurrency, active days, top threads, workspaces, skills, and MCP/extension tool calls across hosts. For SSH-connected Paseo daemons, it also reads their CLI token logs in read-only mode over SSH so token totals, cache hit rates, and trends merge across hosts.
 
 ## Setup
 
@@ -22,4 +22,4 @@ No accounts, API keys, or external tools are required. Install the plugin on eac
 - Persists your selected theme, host scope, time range, monthly cursor, token trend granularity, model breakdown mode, and per-card Top N limits per host using Paseo plugin settings (`<PASEO_HOME>/plugin-settings/`).
 - Exports a clean 2x PNG poster of the top 7-card Bento grid on Desktop and Web using local canvas rendering.
 - Reads only local files on the daemon host: `<PASEO_HOME>/paseo.db`, `<PASEO_HOME>/agents/`, and optional local CLI token logs under `~/.gemini/antigravity-cli/brain/*/transcript.jsonl`, `~/.codex/sessions/`, `~/.codex/archived_sessions/`, `~/.pi/agent/sessions/`, and `~/.claude/projects/`. No external network requests are made and no data leaves your Paseo daemons.
-- Limitations: in All Hosts mode, Paseo activity (prompts, hours, concurrency, threads, workspaces, skills, and MCP/extension tool calls) merges across online connected hosts, while local CLI token logs are read from the currently selected host only. PNG poster export is available on Desktop and Web clients.
+- Limitations: in All Hosts mode, Paseo activity merges across all online connected hosts, while remote CLI token log merging is supported for SSH-connected daemons (non-SSH remote hosts fall back gracefully and the token header displays the covered host count). PNG poster export is available on Desktop and Web clients.

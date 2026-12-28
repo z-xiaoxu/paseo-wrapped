@@ -278,6 +278,7 @@ export function aggregateWrappedStats(input: {
   datasets: HostRawData[];
   tokenEvents: RawTokenEvent[];
   tokenSources: string[];
+  tokenHostCount: number;
   scope: WrappedScope;
   range: WrappedRange;
   month?: string;
@@ -963,7 +964,9 @@ export function aggregateWrappedStats(input: {
       reasoning: totReasoning,
       cacheHitPct,
       sources: input.tokenSources,
-      localOnlyInAllHosts: input.scope === "all" && includedHostLabels.length > 1,
+      tokenHostCount: input.tokenHostCount,
+      totalHostCount: includedHostLabels.length,
+      localOnlyInAllHosts: input.scope === "all" && input.tokenHostCount < includedHostLabels.length,
     },
     tokenTrends: {
       day: dailyTrend,

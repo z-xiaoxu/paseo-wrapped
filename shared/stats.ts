@@ -66,6 +66,8 @@ export const TokenSummarySchema = z.object({
   reasoning: z.number(),
   cacheHitPct: z.number(),
   sources: z.array(z.string()),
+  tokenHostCount: z.number(),
+  totalHostCount: z.number(),
   localOnlyInAllHosts: z.boolean(),
 });
 

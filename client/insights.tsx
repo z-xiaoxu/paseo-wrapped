@@ -291,13 +291,18 @@ export function DeepInsightsSection({
   const maxSkill = Math.max(...data.topSkills.map((sk) => sk.calls), 1);
   const maxTool = Math.max(...data.topTools.map((tl) => tl.calls), 1);
 
-  const tokenBaseNote = tk.localOnlyInAllHosts
-    ? t("secTokenCurrentHostNote")
-    : t("secTokenLocalNote");
+  const tokenBaseNote =
+    data.scope === "all" && tk.totalHostCount > 1
+      ? tk.tokenHostCount >= tk.totalHostCount
+        ? `${t("secTokenMergedPrefix")} ${tk.tokenHostCount} ${t("secTokenHostsUnit")}`
+        : `${t("secTokenMergedPrefix")} ${tk.tokenHostCount}/${tk.totalHostCount} ${t("secTokenHostsUnit")}`
+      : t("secTokenLocalNote");
   const tokenSourcesNote =
     tk.sources.length > 0
       ? `${tokenBaseNote} · ${tk.sources.join(" · ")}`
       : tokenBaseNote;
+  const tokenSubtitle =
+    data.scope === "all" && tk.tokenHostCount > 1 ? t("tokenSubMerged") : t("tokenSub");
 
   const trendChartHeight = compact ? 148 : 192;
   const trendBarMaxH = compact ? 104 : 142;
@@ -393,7 +398,7 @@ export function DeepInsightsSection({
                 ) : null}
               </View>
             </View>
-            <Text style={{ color: palette.tokenCardMuted, fontSize: 12 }}>{t("tokenSub")}</Text>
+            <Text style={{ color: palette.tokenCardMuted, fontSize: 12 }}>{tokenSubtitle}</Text>
           </View>
 
           <View

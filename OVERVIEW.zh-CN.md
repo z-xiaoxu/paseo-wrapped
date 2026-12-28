@@ -4,7 +4,7 @@ Paseo Wrapped 为 Paseo 提供单页使用回顾大屏，按「总览 / 资源�
 
 服务端以只读方式读取当前所选 Paseo Daemon 的本地数据库（`paseo.db`）与 Agent 元数据（`agents/`），聚合提问数、轮次时长、并发峰值、活跃天数、高光会话、工作区、Skills 调用（基于 `SKILL.md` 读取记录识别）以及扩展/MCP 工具调用（自动过滤通用内置文件、终端、搜索与调度工具）；同时读取该主机上已安装 Agent CLI 的本地会话日志，统计精确 Token 消耗、缓存命中率以及按日、按周、按月、按年的消耗趋势。
 
-切换到「全部主机」视图时，插件会通过 Paseo SDK 读取所有在线已连接主机的会话与时间线数据，合并统计跨主机的提问数、工时、并发峰值、活跃天数、高光会话、工作区、Skills 与扩展/MCP 工具调用。
+切换到「全部主机」视图时，插件会通过 Paseo SDK 读取所有在线已连接主机的会话与时间线数据，合并统计跨主机的提问数、工时、并发峰值、活跃天数、高光会话、工作区、Skills 与扩展/MCP 工具调用；对于通过 SSH 连接的远端主机，还会以只读方式拉取其 CLI Token 日志并按半小时分桶汇总，实现跨主机真实 Token 总量与趋势融合。
 
 ## 环境要求
 
@@ -22,4 +22,4 @@ Paseo Wrapped 为 Paseo 提供单页使用回顾大屏，按「总览 / 资源�
 - 通过 Paseo 插件持久化设置按主机保存你的配色、主机范围、时间范围、月份、Token 趋势粒度、模型视图与各卡片独立的 Top N 偏好。
 - 桌面端与 Web 端支持通过本地 Canvas 导出纯净的 2x 高清 7 卡 Bento 海报 PNG。
 - 仅读取 Daemon 本机文件：`<PASEO_HOME>/paseo.db`、`<PASEO_HOME>/agents/`，以及可选的本机 CLI Token 日志（`~/.gemini/antigravity-cli/brain/*/transcript.jsonl`、`~/.codex/sessions/`、`~/.codex/archived_sessions/`、`~/.pi/agent/sessions/`、`~/.claude/projects/`）。插件不发起外部网络请求，数据不会离开你的 Paseo 主机。
-- 已知限制：在「全部主机」模式下，提问数、工时、并发、高光会话、工作区、Skills 与扩展工具统计会跨在线主机合并，而本机 CLI Token 日志仅统计当前选定主机；PNG 海报导出仅支持桌面端与 Web 端。
+- 已知限制：在「全部主机」模式下，Paseo 会话与行为统计会跨所有在线主机合并，远端 CLI Token 日志融合支持通过 SSH 连接的主机（非 SSH 远端主机将自动降级并在卡片右上角标明已覆盖主机数）；PNG 海报导出仅支持桌面端与 Web 端。
