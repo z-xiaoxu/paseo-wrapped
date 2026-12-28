@@ -641,7 +641,7 @@ export function aggregateWrappedStats(input: {
       };
     })
     .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours)
-    .slice(0, 10);
+    .slice(0, 100);
 
   const agentsRank = Array.from(agentMap.values())
     .map((a) => {
@@ -686,10 +686,10 @@ export function aggregateWrappedStats(input: {
     };
   };
 
-  // Top 5 threads
+  // Top threads (up to 100 for Top 5/10/20/50/100 + pagination)
   const topThreads = Array.from(threadCounts.values())
     .sort((a, b) => b.count - a.count)
-    .slice(0, 5)
+    .slice(0, 100)
     .map((tc) => ({
       agentId: tc.agentId,
       serverId: tc.serverId,
@@ -774,6 +774,84 @@ export function aggregateWrappedStats(input: {
     });
   }
 
+  // Multi-granularity Token trends across full history (week / month / year)
+  const allWeekTokens = new Map<string, number>();
+  const allWeekPrompts = new Map<string, number>();
+  const allMonthTokens = new Map<string, number>();
+  const allMonthPrompts = new Map<string, number>();
+  const allYearTokens = new Map<string, number>();
+  const allYearPrompts = new Map<string, number>();
+
+  for (const tk of input.tokenEvents) {
+    const total = tk.inputUncached + tk.cacheRead + tk.output;
+    if (total <= 0) continue;
+    const sd = toShiftedDate(tk.tsMs, tz);
+    const wk = weekMondayKey(sd);
+    const mk = formatMonthKey(sd);
+    const yk = String(sd.getUTCFullYear());
+    allWeekTokens.set(wk, (allWeekTokens.get(wk) ?? 0) + total);
+    allMonthTokens.set(mk, (allMonthTokens.get(mk) ?? 0) + total);
+    allYearTokens.set(yk, (allYearTokens.get(yk) ?? 0) + total);
+  }
+  for (const p of allPrompts) {
+    const sd = toShiftedDate(p.tsMs, tz);
+    const wk = weekMondayKey(sd);
+    const mk = formatMonthKey(sd);
+    const yk = String(sd.getUTCFullYear());
+    allWeekPrompts.set(wk, (allWeekPrompts.get(wk) ?? 0) + 1);
+    allMonthPrompts.set(mk, (allMonthPrompts.get(mk) ?? 0) + 1);
+    allYearPrompts.set(yk, (allYearPrompts.get(yk) ?? 0) + 1);
+  }
+
+  // Last 12 weeks ending at endAnchor's week
+  const endWeekMondayMs = endDayUtc.getTime() - endDow * 86_400_000;
+  const weekTrend: typeof dailyTrend = [];
+  for (let i = 11; i >= 0; i -= 1) {
+    const wk = formatDayKey(new Date(endWeekMondayMs - i * 7 * 86_400_000));
+    weekTrend.push({
+      date: wk,
+      label: formatShortSlash(wk),
+      tokens: allWeekTokens.get(wk) ?? 0,
+      prompts: allWeekPrompts.get(wk) ?? 0,
+      hours: 0,
+    });
+  }
+  // Trim leading all-zero weeks while keeping at least 6 weeks
+  while (weekTrend.length > 6 && weekTrend[0].tokens === 0 && weekTrend[0].prompts === 0) {
+    weekTrend.shift();
+  }
+
+  // Last 12 months ending at endAnchor's month
+  const endY = endAnchor.getUTCFullYear();
+  const endM = endAnchor.getUTCMonth(); // 0-indexed
+  const monthTrend: typeof dailyTrend = [];
+  for (let i = 11; i >= 0; i -= 1) {
+    const d = new Date(Date.UTC(endY, endM - i, 1));
+    const mk = formatMonthKey(d);
+    monthTrend.push({
+      date: mk,
+      label: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`.slice(2),
+      tokens: allMonthTokens.get(mk) ?? 0,
+      prompts: allMonthPrompts.get(mk) ?? 0,
+      hours: 0,
+    });
+  }
+  while (monthTrend.length > 6 && monthTrend[0].tokens === 0 && monthTrend[0].prompts === 0) {
+    monthTrend.shift();
+  }
+
+  // All years with data (minimum current year)
+  const yearKeys = Array.from(
+    new Set([String(endY), ...allYearTokens.keys(), ...allYearPrompts.keys()]),
+  ).sort();
+  const yearTrend: typeof dailyTrend = yearKeys.map((yk) => ({
+    date: yk,
+    label: yk,
+    tokens: allYearTokens.get(yk) ?? 0,
+    prompts: allYearPrompts.get(yk) ?? 0,
+    hours: 0,
+  }));
+
   const mapToObj = (m: Map<string, number>, round2 = false) => {
     const out: Record<string, number> = {};
     for (const [k, v] of m.entries()) out[k] = round2 ? Math.round(v * 100) / 100 : v;
@@ -840,6 +918,12 @@ export function aggregateWrappedStats(input: {
       localOnlyInAllHosts: input.scope === "all" && input.connectedOnlineHosts > 0,
     },
     dailyTrend,
+    tokenTrends: {
+      day: dailyTrend,
+      week: weekTrend,
+      month: monthTrend,
+      year: yearTrend,
+    },
     weekdays: {
       tokens: weekdayTokens,
       prompts: weekdayPrompts,
@@ -850,11 +934,11 @@ export function aggregateWrappedStats(input: {
     topThreads,
     topProjects: Array.from(projectPrompts.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
+      .slice(0, 100)
       .map(([name, count]) => ({ name, prompts: count })),
     topTools: Array.from(toolCalls.entries())
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 8)
+      .slice(0, 100)
       .map(([name, calls]) => ({ name, calls })),
   };
 }

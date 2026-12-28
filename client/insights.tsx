@@ -1,9 +1,11 @@
 import { useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type {
   BreakdownMode,
+  TokenTrendGranularity,
+  TopLimit,
   WorkspaceToolTab,
   WrappedMetric,
   WrappedStatsOutput,
@@ -11,6 +13,74 @@ import type {
 import { formatTokensCompact } from "./charts";
 import { type BentoPalette, getProviderBarColor } from "./theme";
 import { messages } from "./translations";
+
+const TOP_LIMIT_OPTIONS: readonly TopLimit[] = [5, 10, 20, 50, 100];
+const PAGE_SIZE = 10;
+
+function PaginationBar({
+  page,
+  totalItems,
+  palette,
+  itemsUnit,
+  onChange,
+}: {
+  page: number;
+  totalItems: number;
+  palette: BentoPalette;
+  itemsUnit: string;
+  onChange: (nextPage: number) => void;
+}) {
+  const totalPages = Math.ceil(totalItems / PAGE_SIZE);
+  if (totalPages <= 1) return null;
+
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        paddingTop: 10,
+        marginTop: 4,
+        borderTopWidth: 1,
+        borderTopColor: palette.insightBorder,
+      }}
+    >
+      <Text style={{ color: palette.insightMuted, fontSize: 11.5 }}>
+        {`${page + 1} / ${totalPages} · ${totalItems} ${itemsUnit}`}
+      </Text>
+      <View style={{ flexDirection: "row", gap: 6 }}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={page <= 0}
+          onPress={() => onChange(Math.max(0, page - 1))}
+          style={{
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 7,
+            backgroundColor: palette.insightSubBg,
+            opacity: page <= 0 ? 0.35 : 1,
+          }}
+        >
+          <Icon name="ChevronLeft" size={14} color={palette.insightFg} />
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={page >= totalPages - 1}
+          onPress={() => onChange(Math.min(totalPages - 1, page + 1))}
+          style={{
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 7,
+            backgroundColor: palette.insightSubBg,
+            opacity: page >= totalPages - 1 ? 0.35 : 1,
+          }}
+        >
+          <Icon name="ChevronRight" size={14} color={palette.insightFg} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
 
 export function DeepInsightsSection({
   data,
@@ -21,6 +91,10 @@ export function DeepInsightsSection({
   onBreakdownModeChange,
   workspaceToolTab,
   onWorkspaceToolTabChange,
+  tokenTrendGranularity,
+  onTokenTrendGranularityChange,
+  topLimit,
+  onTopLimitChange,
   onOpenAgent,
 }: {
   data: WrappedStatsOutput;
@@ -31,11 +105,37 @@ export function DeepInsightsSection({
   onBreakdownModeChange: (mode: BreakdownMode) => void;
   workspaceToolTab: WorkspaceToolTab;
   onWorkspaceToolTabChange: (tab: WorkspaceToolTab) => void;
+  tokenTrendGranularity: TokenTrendGranularity;
+  onTokenTrendGranularityChange: (g: TokenTrendGranularity) => void;
+  topLimit: TopLimit;
+  onTopLimitChange: (limit: TopLimit) => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
 }) {
   const { t } = useTranslation(messages);
   const [selectedTrendDate, setSelectedTrendDate] = useState<string | null>(null);
   const [selectedWeekday, setSelectedWeekday] = useState<number | null>(null);
+  const [modelsPage, setModelsPage] = useState(0);
+  const [threadsPage, setThreadsPage] = useState(0);
+  const [projToolsPage, setProjToolsPage] = useState(0);
+
+  // Reset pagination when limit/tab/data changes
+  useEffect(() => {
+    setModelsPage(0);
+    setThreadsPage(0);
+    setProjToolsPage(0);
+  }, [topLimit, data.totalPrompts, data.tokens.total]);
+
+  useEffect(() => {
+    setModelsPage(0);
+  }, [breakdownMode]);
+
+  useEffect(() => {
+    setProjToolsPage(0);
+  }, [workspaceToolTab]);
+
+  useEffect(() => {
+    setSelectedTrendDate(null);
+  }, [tokenTrendGranularity]);
 
   const radius = compact ? 16 : 20;
   const pad = compact ? 16 : 22;
@@ -53,11 +153,19 @@ export function DeepInsightsSection({
     1,
   );
 
-  // Daily trend values
-  const maxTrendVal = Math.max(...data.dailyTrend.map((d) => d.tokens), 1);
+  // Multi-granularity Token trend (day / week / month / year)
+  const activeTrendList = data.tokenTrends[tokenTrendGranularity] ?? data.dailyTrend;
+  const maxTrendVal = Math.max(...activeTrendList.map((d) => d.tokens), 1);
   const selectedTrendEntry = selectedTrendDate
-    ? data.dailyTrend.find((d) => d.date === selectedTrendDate) ?? null
+    ? activeTrendList.find((d) => d.date === selectedTrendDate) ?? null
     : null;
+
+  const trendTitleMap: Record<TokenTrendGranularity, string> = {
+    day: t("trendDayTitle"),
+    week: t("trendWeekTitle"),
+    month: t("trendMonthTitle"),
+    year: t("trendYearTitle"),
+  };
 
   // Weekday chart
   const wdLabels = [
@@ -75,20 +183,45 @@ export function DeepInsightsSection({
     data.activeDays > 0 ? (data.totalPrompts / data.activeDays).toFixed(1) : "0";
 
   // Model + Agent rows vs By Agent rows
-  const sortedModels = [...data.modelsRank].sort((a, b) =>
-    metric === "tokens"
-      ? b.tokens - a.tokens || b.prompts - a.prompts
-      : metric === "hours"
-        ? b.hours - a.hours || b.prompts - a.prompts
-        : b.prompts - a.prompts || b.tokens - a.tokens,
+  const sortedModels = [...data.modelsRank]
+    .sort((a, b) =>
+      metric === "tokens"
+        ? b.tokens - a.tokens || b.prompts - a.prompts
+        : metric === "hours"
+          ? b.hours - a.hours || b.prompts - a.prompts
+          : b.prompts - a.prompts || b.tokens - a.tokens,
+    )
+    .slice(0, topLimit);
+
+  const sortedAgents = [...data.agentsRank]
+    .sort((a, b) =>
+      metric === "tokens"
+        ? b.tokens - a.tokens || b.prompts - a.prompts
+        : metric === "hours"
+          ? b.hours - a.hours || b.prompts - a.prompts
+          : b.prompts - a.prompts || b.tokens - a.tokens,
+    )
+    .slice(0, topLimit);
+
+  const visibleModels = sortedModels.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
+  const visibleAgents = sortedAgents.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
+
+  const cappedThreads = data.topThreads.slice(0, topLimit);
+  const visibleThreads = cappedThreads.slice(
+    threadsPage * PAGE_SIZE,
+    (threadsPage + 1) * PAGE_SIZE,
   );
 
-  const sortedAgents = [...data.agentsRank].sort((a, b) =>
-    metric === "tokens"
-      ? b.tokens - a.tokens || b.prompts - a.prompts
-      : metric === "hours"
-        ? b.hours - a.hours || b.prompts - a.prompts
-        : b.prompts - a.prompts || b.tokens - a.tokens,
+  const cappedProjects = data.topProjects.slice(0, topLimit);
+  const visibleProjects = cappedProjects.slice(
+    projToolsPage * PAGE_SIZE,
+    (projToolsPage + 1) * PAGE_SIZE,
+  );
+
+  const cappedTools = data.topTools.slice(0, topLimit);
+  const visibleTools = cappedTools.slice(
+    projToolsPage * PAGE_SIZE,
+    (projToolsPage + 1) * PAGE_SIZE,
   );
 
   const maxProj = Math.max(...data.topProjects.map((p) => p.prompts), 1);
@@ -115,9 +248,12 @@ export function DeepInsightsSection({
         }`
       : t("secTokenLocalNote");
 
+  const trendChartHeight = compact ? 148 : 192;
+  const trendBarMaxH = compact ? 104 : 142;
+
   return (
     <View style={{ gap: compact ? 12 : 14, marginTop: 4 }}>
-      {/* SECTION 2: Token Usage & Daily Pulse */}
+      {/* SECTION 2: Token Usage & Multi-Granularity Trend */}
       <View
         style={{
           flexDirection: "row",
@@ -149,50 +285,70 @@ export function DeepInsightsSection({
           padding: pad,
           borderWidth: 1,
           borderColor: palette.insightBorder,
-          flexDirection: compact ? "column" : "row",
-          gap: compact ? 18 : 26,
-          alignItems: compact ? "stretch" : "center",
+          gap: compact ? 16 : 20,
         }}
       >
-        {/* Left: Total Tokens + Cache Hit + 4-color bar */}
-        <View style={{ flex: 1.05, gap: 10 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-            <Text
-              style={{
-                color: palette.tokenCardFg,
-                fontSize: compact ? 36 : 44,
-                fontWeight: "800",
-                letterSpacing: -1.4,
-              }}
-            >
-              {formatTokensCompact(tk.total)}
-            </Text>
-            {tk.total > 0 ? (
-              <View
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  borderRadius: 999,
-                  backgroundColor: "rgba(52, 211, 153, 0.16)",
-                }}
-              >
-                <Icon name="Zap" size={12} color="#34D399" />
-                <Text style={{ color: "#34D399", fontSize: 12, fontWeight: "700" }}>
-                  {`${tk.cacheHitPct}% ${t("cacheHitLabel")}`}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-
-          <Text style={{ color: palette.tokenCardMuted, fontSize: 12 }}>{t("tokenSub")}</Text>
-
-          {/* 4-segment bar */}
+        {/* Top Tier: Explicit Total Tokens + Cache Hit + Breakdown Bar */}
+        <View style={{ gap: 10 }}>
           <View
             style={{
-              height: 11,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+            }}
+          >
+            <View style={{ gap: 4 }}>
+              <Text
+                style={{
+                  color: palette.tokenCardMuted,
+                  fontSize: 12,
+                  fontWeight: "700",
+                  letterSpacing: 0.4,
+                  textTransform: "uppercase",
+                }}
+              >
+                {t("totalTokensLabel")}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                <Text
+                  style={{
+                    color: palette.tokenCardFg,
+                    fontSize: compact ? 38 : 48,
+                    fontWeight: "800",
+                    letterSpacing: -1.5,
+                  }}
+                >
+                  {formatTokensCompact(tk.total)}
+                </Text>
+                {tk.total > 0 ? (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 4,
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      backgroundColor: "rgba(52, 211, 153, 0.16)",
+                    }}
+                  >
+                    <Icon name="Zap" size={12} color="#34D399" />
+                    <Text style={{ color: "#34D399", fontSize: 12, fontWeight: "700" }}>
+                      {`${tk.cacheHitPct}% ${t("cacheHitLabel")}`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+            <Text style={{ color: palette.tokenCardMuted, fontSize: 12 }}>{t("tokenSub")}</Text>
+          </View>
+
+          {/* Full-width 4-segment bar */}
+          <View
+            style={{
+              height: 12,
               borderRadius: 999,
               flexDirection: "row",
               gap: 2,
@@ -217,13 +373,14 @@ export function DeepInsightsSection({
               : null}
           </View>
 
-          {/* 2x2 breakdown legend */}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+          {/* 4-column inline breakdown */}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: compact ? 10 : 18 }}>
             {tokenSegs.map((s) => (
               <View
                 key={s.key}
                 style={{
-                  width: "47%",
+                  flex: compact ? undefined : 1,
+                  width: compact ? "46%" : undefined,
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -241,12 +398,12 @@ export function DeepInsightsSection({
                   />
                   <Text
                     numberOfLines={1}
-                    style={{ color: palette.tokenCardMuted, fontSize: 11.5, flexShrink: 1 }}
+                    style={{ color: palette.tokenCardMuted, fontSize: 12, flexShrink: 1 }}
                   >
                     {s.label}
                   </Text>
                 </View>
-                <Text style={{ color: palette.tokenCardFg, fontSize: 12, fontWeight: "700" }}>
+                <Text style={{ color: palette.tokenCardFg, fontSize: 12.5, fontWeight: "700" }}>
                   {formatTokensCompact(s.val)}
                 </Text>
               </View>
@@ -254,34 +411,93 @@ export function DeepInsightsSection({
           </View>
         </View>
 
-        {/* Right: 14-day Token Pulse */}
-        <View style={{ flex: 1.1, gap: 10 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-            <Text style={{ color: palette.tokenCardFg, fontSize: 13, fontWeight: "700" }}>
-              {t("trendTitle")}
-            </Text>
-            <Text numberOfLines={1} style={{ color: palette.tokenCardMuted, fontSize: 11 }}>
-              {selectedTrendEntry
-                ? `${selectedTrendEntry.date} · ${formatTokensCompact(selectedTrendEntry.tokens)} · ${selectedTrendEntry.prompts}p`
-                : t("trendSub")}
-            </Text>
+        {/* Divider */}
+        <View style={{ height: 1, backgroundColor: "rgba(255,255,255,0.08)" }} />
+
+        {/* Bottom Tier: Full-width Large Token Trend Chart (Day / Week / Month / Year) */}
+        <View style={{ gap: 12 }}>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.tokenCardFg, fontSize: 14, fontWeight: "700" }}>
+                {trendTitleMap[tokenTrendGranularity]}
+              </Text>
+              <Text numberOfLines={1} style={{ color: palette.tokenCardMuted, fontSize: 11.5 }}>
+                {selectedTrendEntry
+                  ? `${selectedTrendEntry.date} · ${formatTokensCompact(selectedTrendEntry.tokens)} tokens · ${selectedTrendEntry.prompts} ${t("promptsUnitShort")}`
+                  : t("trendSub")}
+              </Text>
+            </View>
+
+            {/* Day | Week | Month | Year switcher */}
+            <View
+              style={{
+                flexDirection: "row",
+                padding: 3,
+                borderRadius: 9,
+                backgroundColor: "rgba(255,255,255,0.08)",
+                gap: 2,
+              }}
+            >
+              {(["day", "week", "month", "year"] as const).map((g) => {
+                const active = tokenTrendGranularity === g;
+                const lbl =
+                  g === "day"
+                    ? t("granDay")
+                    : g === "week"
+                      ? t("granWeek")
+                      : g === "month"
+                        ? t("granMonth")
+                        : t("granYear");
+                return (
+                  <Pressable
+                    key={g}
+                    accessibilityRole="button"
+                    onPress={() => onTokenTrendGranularityChange(g)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 7,
+                      backgroundColor: active ? "#F3F4F6" : "transparent",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: active ? "#11151C" : "#9CA3AF",
+                        fontSize: 12,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {lbl}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
 
           <View
             style={{
               flexDirection: "row",
               alignItems: "flex-end",
-              gap: compact ? 4 : 6,
-              height: compact ? 96 : 114,
+              gap: compact ? 5 : 10,
+              height: trendChartHeight,
             }}
           >
-            {data.dailyTrend.map((d) => {
+            {activeTrendList.map((d) => {
               const empty = d.tokens <= 0;
               const isPeak = !empty && d.tokens === maxTrendVal;
               const isSelected = selectedTrendDate === d.date;
               const barH = empty
-                ? 4
-                : Math.max(10, Math.round((d.tokens / maxTrendVal) * (compact ? 74 : 90)));
+                ? 5
+                : Math.max(12, Math.round((d.tokens / maxTrendVal) * trendBarMaxH));
               return (
                 <Pressable
                   key={d.date}
@@ -294,15 +510,26 @@ export function DeepInsightsSection({
                     height: "100%",
                     justifyContent: "flex-end",
                     alignItems: "center",
-                    gap: 5,
-                    opacity: selectedTrendDate && !isSelected ? 0.5 : 1,
+                    gap: 6,
+                    opacity: selectedTrendDate && !isSelected ? 0.45 : 1,
                   }}
                 >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: isPeak ? "#D9FA45" : palette.tokenCardMuted,
+                      fontSize: compact ? 9 : 10.5,
+                      fontWeight: isPeak || isSelected ? "700" : "500",
+                    }}
+                  >
+                    {empty ? "" : formatTokensCompact(d.tokens)}
+                  </Text>
                   <View
                     style={{
                       width: "100%",
+                      maxWidth: tokenTrendGranularity === "year" ? 96 : undefined,
                       height: barH,
-                      borderRadius: 5,
+                      borderRadius: 7,
                       backgroundColor: empty
                         ? "rgba(255,255,255,0.12)"
                         : isPeak
@@ -313,8 +540,8 @@ export function DeepInsightsSection({
                   <Text
                     numberOfLines={1}
                     style={{
-                      color: palette.tokenCardMuted,
-                      fontSize: compact ? 8.5 : 10,
+                      color: isSelected || isPeak ? palette.tokenCardFg : palette.tokenCardMuted,
+                      fontSize: compact ? 9.5 : 11.5,
                       fontWeight: isSelected || isPeak ? "700" : "500",
                     }}
                   >
@@ -327,22 +554,70 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* SECTION 3: Deep Insights 2x2 */}
-      <Text
+      {/* SECTION 3: Deep Insights Header + Global Top N Selector */}
+      <View
         style={{
-          color: palette.headerMuted,
-          fontSize: 12,
-          fontWeight: "800",
-          letterSpacing: 0.6,
-          textTransform: "uppercase",
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
           paddingHorizontal: 2,
           marginTop: 4,
         }}
       >
-        {t("secDeepTitle")}
-      </Text>
+        <Text
+          style={{
+            color: palette.headerMuted,
+            fontSize: 12,
+            fontWeight: "800",
+            letterSpacing: 0.6,
+            textTransform: "uppercase",
+          }}
+        >
+          {t("secDeepTitle")}
+        </Text>
 
-      {/* Row 1: Models & Agents + Coding Rhythm */}
+        {/* Top 5 | 10 | 20 | 50 | 100 */}
+        <View
+          style={{
+            flexDirection: "row",
+            padding: 2.5,
+            borderRadius: 9,
+            backgroundColor: palette.pillGroupBg,
+            gap: 2,
+          }}
+        >
+          {TOP_LIMIT_OPTIONS.map((n) => {
+            const active = topLimit === n;
+            return (
+              <Pressable
+                key={n}
+                accessibilityRole="button"
+                onPress={() => onTopLimitChange(n)}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 7,
+                  backgroundColor: active ? palette.pillActiveBg : "transparent",
+                }}
+              >
+                <Text
+                  style={{
+                    color: active ? palette.pillActiveFg : palette.pillInactiveFg,
+                    fontSize: 11.5,
+                    fontWeight: "600",
+                  }}
+                >
+                  {`Top ${n}`}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* Row 1: Models & Agents + Usage Habits */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
         {/* Card A: Models & Agents Breakdown */}
         <View
@@ -369,7 +644,6 @@ export function DeepInsightsSection({
               {t("modelsAgentsCard")}
             </Text>
 
-            {/* Model+Agent vs By Agent segmented toggle */}
             <View
               style={{
                 flexDirection: "row",
@@ -409,11 +683,11 @@ export function DeepInsightsSection({
           </View>
 
           {breakdownMode === "model_agent" ? (
-            sortedModels.length === 0 ? (
+            visibleModels.length === 0 ? (
               <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
             ) : (
               <View style={{ gap: 12 }}>
-                {sortedModels.slice(0, 7).map((row) => {
+                {visibleModels.map((row) => {
                   const pct =
                     metric === "tokens"
                       ? row.pctTokens
@@ -537,13 +811,20 @@ export function DeepInsightsSection({
                     </View>
                   );
                 })}
+                <PaginationBar
+                  page={modelsPage}
+                  totalItems={sortedModels.length}
+                  palette={palette}
+                  itemsUnit={t("itemsCountUnit")}
+                  onChange={setModelsPage}
+                />
               </View>
             )
-          ) : sortedAgents.length === 0 ? (
+          ) : visibleAgents.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
           ) : (
             <View style={{ gap: 12 }}>
-              {sortedAgents.map((row) => {
+              {visibleAgents.map((row) => {
                 const pct =
                   metric === "tokens"
                     ? row.pctTokens
@@ -638,6 +919,13 @@ export function DeepInsightsSection({
                   </View>
                 );
               })}
+              <PaginationBar
+                page={modelsPage}
+                totalItems={sortedAgents.length}
+                palette={palette}
+                itemsUnit={t("itemsCountUnit")}
+                onChange={setModelsPage}
+              />
             </View>
           )}
         </View>
@@ -777,9 +1065,9 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* Row 2: Top 5 Threads + Top Workspaces / Extension Tools */}
+      {/* Row 2: Top N Threads + Top N Workspaces / Extension Tools */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
-        {/* Card C: Top Threads */}
+        {/* Card C: Top Threads (Paginated) */}
         <View
           style={{
             flex: compact ? undefined : 1.05,
@@ -793,76 +1081,87 @@ export function DeepInsightsSection({
         >
           <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
             <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-              {t("topThreadsCard")}
+              {`${t("topThreadsCard")} Top ${topLimit}`}
             </Text>
             <Text style={{ color: palette.insightMuted, fontSize: 11 }}>{t("topThreadsSub")}</Text>
           </View>
 
-          {data.topThreads.length === 0 ? (
+          {visibleThreads.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
           ) : (
             <View style={{ gap: 4 }}>
-              {data.topThreads.map((th, idx) => (
-                <Pressable
-                  key={`${th.serverId ?? "local"}:${th.agentId}`}
-                  accessibilityRole="button"
-                  disabled={!onOpenAgent}
-                  onPress={() => onOpenAgent?.(th.agentId, th.serverId ?? undefined)}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 10,
-                    paddingVertical: 8,
-                    paddingHorizontal: 8,
-                    borderRadius: 10,
-                    backgroundColor: idx === 0 ? palette.insightSubBg : "transparent",
-                  }}
-                >
-                  <View
+              {visibleThreads.map((th, idx) => {
+                const rank = threadsPage * PAGE_SIZE + idx + 1;
+                return (
+                  <Pressable
+                    key={`${th.serverId ?? "local"}:${th.agentId}`}
+                    accessibilityRole="button"
+                    disabled={!onOpenAgent}
+                    onPress={() => onOpenAgent?.(th.agentId, th.serverId ?? undefined)}
                     style={{
-                      width: 24,
-                      height: 24,
-                      borderRadius: 7,
-                      backgroundColor: "rgba(91, 155, 255, 0.16)",
+                      flexDirection: "row",
                       alignItems: "center",
-                      justifyContent: "center",
+                      gap: 10,
+                      paddingVertical: 8,
+                      paddingHorizontal: 8,
+                      borderRadius: 10,
+                      backgroundColor: rank === 1 ? palette.insightSubBg : "transparent",
                     }}
                   >
-                    <Text style={{ color: "#3B82F6", fontSize: 11, fontWeight: "800" }}>
-                      {`#${idx + 1}`}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600" }}
+                    <View
+                      style={{
+                        minWidth: 26,
+                        height: 24,
+                        paddingHorizontal: 5,
+                        borderRadius: 7,
+                        backgroundColor: "rgba(91, 155, 255, 0.16)",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
                     >
-                      {th.title}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: palette.insightMuted, fontSize: 11, marginTop: 1 }}
-                    >
-                      {`${th.agentLabel} · ${th.model}${
-                        data.includedHostLabels.length > 1 ? ` · ${th.hostLabel}` : ""
-                      }`}
-                    </Text>
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                    <Text style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "700" }}>
-                      {`${th.prompts} ${t("promptsUnitShort")}`}
-                    </Text>
-                    {onOpenAgent ? (
-                      <Icon name="ArrowUpRight" size={13} color={palette.insightMuted} />
-                    ) : null}
-                  </View>
-                </Pressable>
-              ))}
+                      <Text style={{ color: "#3B82F6", fontSize: 11, fontWeight: "800" }}>
+                        {`#${rank}`}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600" }}
+                      >
+                        {th.title}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: palette.insightMuted, fontSize: 11, marginTop: 1 }}
+                      >
+                        {`${th.agentLabel} · ${th.model}${
+                          data.includedHostLabels.length > 1 ? ` · ${th.hostLabel}` : ""
+                        }`}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <Text style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "700" }}>
+                        {`${th.prompts} ${t("promptsUnitShort")}`}
+                      </Text>
+                      {onOpenAgent ? (
+                        <Icon name="ArrowUpRight" size={13} color={palette.insightMuted} />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+              <PaginationBar
+                page={threadsPage}
+                totalItems={cappedThreads.length}
+                palette={palette}
+                itemsUnit={t("itemsCountUnit")}
+                onChange={setThreadsPage}
+              />
             </View>
           )}
         </View>
 
-        {/* Card D: Top Workspaces OR Extension/MCP Tools (cleanly separated tabs) */}
+        {/* Card D: Top N Workspaces OR Extension/MCP Tools (Paginated) */}
         <View
           style={{
             flex: compact ? undefined : 0.95,
@@ -933,11 +1232,11 @@ export function DeepInsightsSection({
           </View>
 
           {workspaceToolTab === "workspaces" ? (
-            data.topProjects.length === 0 ? (
+            visibleProjects.length === 0 ? (
               <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
             ) : (
               <View style={{ gap: 10 }}>
-                {data.topProjects.slice(0, 5).map((proj) => (
+                {visibleProjects.map((proj) => (
                   <View key={proj.name} style={{ gap: 4 }}>
                     <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
                       <Text
@@ -969,15 +1268,22 @@ export function DeepInsightsSection({
                     </View>
                   </View>
                 ))}
+                <PaginationBar
+                  page={projToolsPage}
+                  totalItems={cappedProjects.length}
+                  palette={palette}
+                  itemsUnit={t("itemsCountUnit")}
+                  onChange={setProjToolsPage}
+                />
               </View>
             )
-          ) : data.topTools.length === 0 ? (
+          ) : visibleTools.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
               {t("noCustomToolsHint")}
             </Text>
           ) : (
             <View style={{ gap: 10 }}>
-              {data.topTools.slice(0, 6).map((tl) => {
+              {visibleTools.map((tl) => {
                 const dotIdx = tl.name.indexOf(".");
                 const ns = dotIdx > 0 ? tl.name.slice(0, dotIdx) : null;
                 const shortName = dotIdx > 0 ? tl.name.slice(dotIdx + 1) : tl.name;
@@ -1032,6 +1338,13 @@ export function DeepInsightsSection({
                   </View>
                 );
               })}
+              <PaginationBar
+                page={projToolsPage}
+                totalItems={cappedTools.length}
+                palette={palette}
+                itemsUnit={t("itemsCountUnit")}
+                onChange={setProjToolsPage}
+              />
             </View>
           )}
         </View>

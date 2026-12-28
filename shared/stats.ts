@@ -33,6 +33,18 @@ export const HeatmapCellSchema = z.object({
   hours: z.number(),
 });
 
+export const TokenTrendGranularitySchema = z.enum(["day", "week", "month", "year"]);
+export type TokenTrendGranularity = z.infer<typeof TokenTrendGranularitySchema>;
+
+export const TopLimitSchema = z.union([
+  z.literal(5),
+  z.literal(10),
+  z.literal(20),
+  z.literal(50),
+  z.literal(100),
+]);
+export type TopLimit = z.infer<typeof TopLimitSchema>;
+
 export const DailyTrendEntrySchema = z.object({
   date: z.string(),
   label: z.string(),
@@ -157,6 +169,12 @@ export const WrappedStatsOutputSchema = z.object({
   heatmap: z.array(HeatmapCellSchema),
   tokens: TokenSummarySchema,
   dailyTrend: z.array(DailyTrendEntrySchema),
+  tokenTrends: z.object({
+    day: z.array(DailyTrendEntrySchema),
+    week: z.array(DailyTrendEntrySchema),
+    month: z.array(DailyTrendEntrySchema),
+    year: z.array(DailyTrendEntrySchema),
+  }),
   weekdays: z.object({
     tokens: z.array(z.number()),
     prompts: z.array(z.number()),
@@ -187,6 +205,8 @@ export const WrappedPrefsSchema = z.object({
   selectedMonth: z.string().nullable().default(null),
   breakdownMode: BreakdownModeSchema.default("model_agent"),
   workspaceToolTab: WorkspaceToolTabSchema.default("workspaces"),
+  tokenTrendGranularity: TokenTrendGranularitySchema.default("day"),
+  topLimit: TopLimitSchema.default(5),
 });
 export type WrappedPrefs = z.infer<typeof WrappedPrefsSchema>;
 
