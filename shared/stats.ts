@@ -109,6 +109,12 @@ export const ProjectRankEntrySchema = z.object({
   prompts: z.number(),
 });
 
+export const SkillRankEntrySchema = z.object({
+  name: z.string(),
+  calls: z.number(),
+  sessions: z.number(),
+});
+
 export const ToolRankEntrySchema = z.object({
   name: z.string(),
   calls: z.number(),
@@ -154,6 +160,7 @@ export const WrappedStatsOutputSchema = z.object({
   totalHours: z.number(),
   totalAgents: z.number(),
   totalToolCalls: z.number(),
+  totalSkillCalls: z.number(),
   longestThread: z.object({
     prompts: z.number(),
     agentId: z.string().nullable(),
@@ -184,6 +191,7 @@ export const WrappedStatsOutputSchema = z.object({
   agentsRank: z.array(AgentRankEntrySchema),
   topThreads: z.array(TopThreadEntrySchema),
   topProjects: z.array(ProjectRankEntrySchema),
+  topSkills: z.array(SkillRankEntrySchema),
   topTools: z.array(ToolRankEntrySchema),
 });
 
@@ -192,7 +200,7 @@ export type WrappedStatsOutput = z.infer<typeof WrappedStatsOutputSchema>;
 export const BreakdownModeSchema = z.enum(["model_agent", "agent"]);
 export type BreakdownMode = z.infer<typeof BreakdownModeSchema>;
 
-export const WorkspaceToolTabSchema = z.enum(["workspaces", "tools"]);
+export const WorkspaceToolTabSchema = z.enum(["workspaces", "skills", "tools"]);
 export type WorkspaceToolTab = z.infer<typeof WorkspaceToolTabSchema>;
 
 export const VisualStyleSchema = z.enum(["wrapped", "system"]);
@@ -206,7 +214,9 @@ export const WrappedPrefsSchema = z.object({
   breakdownMode: BreakdownModeSchema.default("model_agent"),
   workspaceToolTab: WorkspaceToolTabSchema.default("workspaces"),
   tokenTrendGranularity: TokenTrendGranularitySchema.default("day"),
-  topLimit: TopLimitSchema.default(5),
+  modelsTopLimit: TopLimitSchema.default(5),
+  threadsTopLimit: TopLimitSchema.default(5),
+  workspaceToolTopLimit: TopLimitSchema.default(5),
 });
 export type WrappedPrefs = z.infer<typeof WrappedPrefsSchema>;
 

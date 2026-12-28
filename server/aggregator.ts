@@ -28,12 +28,44 @@ export interface RawToolEvent {
   name: string;
 }
 
+export interface RawSkillEvent {
+  tsMs: number;
+  name: string;
+  agentKey: string;
+}
+
 export interface HostRawData {
   serverId: string | null;
   hostLabel: string;
   prompts: RawPromptEvent[];
   turns: RawTurnInterval[];
   tools: RawToolEvent[];
+  skills: RawSkillEvent[];
+}
+
+const SKILL_PATH_RE = /\/skills\/([a-zA-Z0-9_.-]+)\/SKILL\.md/g;
+const DESTRUCTIVE_CMD_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
+
+export function extractSkillNamesFromToolDetail(
+  filePath: string | null | undefined,
+  command: string | null | undefined,
+): string[] {
+  const found = new Set<string>();
+  if (filePath && filePath.includes("SKILL.md")) {
+    SKILL_PATH_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = SKILL_PATH_RE.exec(filePath)) !== null) {
+      if (m[1]) found.add(m[1]);
+    }
+  }
+  if (command && command.includes("SKILL.md") && !DESTRUCTIVE_CMD_RE.test(command)) {
+    SKILL_PATH_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = SKILL_PATH_RE.exec(command)) !== null) {
+      if (m[1]) found.add(m[1]);
+    }
+  }
+  return Array.from(found);
 }
 
 const BUILTIN_TOOL_EXACT = new Set([
@@ -261,6 +293,7 @@ export function aggregateWrappedStats(input: {
   const allPrompts: RawPromptEvent[] = [];
   const allTurns: RawTurnInterval[] = [];
   const allTools: RawToolEvent[] = [];
+  const allSkills: RawSkillEvent[] = [];
   const includedHostLabels: string[] = [];
 
   for (const ds of input.datasets) {
@@ -268,6 +301,7 @@ export function aggregateWrappedStats(input: {
     for (const p of ds.prompts) allPrompts.push(p);
     for (const t of ds.turns) allTurns.push(t);
     for (const tl of ds.tools) allTools.push(tl);
+    for (const sk of ds.skills) allSkills.push(sk);
   }
 
   const monthSet = new Set<string>();
@@ -302,6 +336,7 @@ export function aggregateWrappedStats(input: {
   const prompts = allPrompts.filter((p) => inRange(p.tsMs));
   const turns = allTurns.filter((t) => inRange(t.startMs));
   const tools = allTools.filter((tl) => inRange(tl.tsMs));
+  const skills = allSkills.filter((sk) => inRange(sk.tsMs));
   const tokenEvents = input.tokenEvents.filter((tk) => inRange(tk.tsMs));
 
   const distinctDays = new Set<string>();
@@ -440,6 +475,17 @@ export function aggregateWrappedStats(input: {
     if (isBuiltinGenericTool(tl.name)) continue;
     filteredToolCallsCount += 1;
     toolCalls.set(tl.name, (toolCalls.get(tl.name) ?? 0) + 1);
+  }
+
+  const skillCalls = new Map<string, { calls: number; sessions: Set<string> }>();
+  for (const sk of skills) {
+    let entry = skillCalls.get(sk.name);
+    if (!entry) {
+      entry = { calls: 0, sessions: new Set() };
+      skillCalls.set(sk.name, entry);
+    }
+    entry.calls += 1;
+    entry.sessions.add(sk.agentKey);
   }
 
   let totUncached = 0;
@@ -902,6 +948,7 @@ export function aggregateWrappedStats(input: {
     totalHours: Math.round((totalMergedSecs / 3600) * 10) / 10,
     totalAgents: threadCounts.size,
     totalToolCalls: filteredToolCallsCount,
+    totalSkillCalls: skills.length,
     longestThread,
     activeDays: distinctDays.size,
     currentStreak,
@@ -936,6 +983,10 @@ export function aggregateWrappedStats(input: {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 100)
       .map(([name, count]) => ({ name, prompts: count })),
+    topSkills: Array.from(skillCalls.entries())
+      .sort((a, b) => b[1].calls - a[1].calls)
+      .slice(0, 100)
+      .map(([name, info]) => ({ name, calls: info.calls, sessions: info.sessions.size })),
     topTools: Array.from(toolCalls.entries())
       .sort((a, b) => b[1] - a[1])
       .slice(0, 100)

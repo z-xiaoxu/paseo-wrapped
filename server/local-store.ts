@@ -5,8 +5,10 @@ import path from "node:path";
 import {
   type HostRawData,
   type RawPromptEvent,
+  type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
+  extractSkillNamesFromToolDetail,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
@@ -112,7 +114,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
   const dbPath = path.join(paseoHome, "paseo.db");
 
   if (!fs.existsSync(dbPath)) {
-    return { serverId: selfServerId, hostLabel, prompts: [], turns: [], tools: [] };
+    return { serverId: selfServerId, hostLabel, prompts: [], turns: [], tools: [], skills: [] };
   }
 
   const stat = fs.statSync(dbPath);
@@ -136,6 +138,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
   const prompts: RawPromptEvent[] = [];
   const turns: RawTurnInterval[] = [];
   const tools: RawToolEvent[] = [];
+  const skills: RawSkillEvent[] = [];
 
   try {
     const scopeRows = db
@@ -156,7 +159,15 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
                   WHEN item_type = 'provider_switch' THEN json_extract(row, '$.item.toModel')
                   WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.name')
                   ELSE NULL
-                END AS extra
+                END AS extra,
+                CASE
+                  WHEN item_type = 'tool_call' THEN COALESCE(json_extract(row, '$.item.detail.filePath'), json_extract(row, '$.item.detail.path'))
+                  ELSE NULL
+                END AS tool_path,
+                CASE
+                  WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.command')
+                  ELSE NULL
+                END AS tool_cmd
          FROM timeline_rows
          WHERE retired_by IS NULL
          ORDER BY scope_id, seq_start`,
@@ -168,6 +179,8 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
       ts: string | null;
       prov: string | null;
       extra: string | null;
+      tool_path: string | null;
+      tool_cmd: string | null;
     }>;
 
     let currentScopeId: number | null = null;
@@ -228,18 +241,22 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
       if (!Number.isFinite(tsMs)) continue;
 
       const meta = agents.get(sc.agentId);
+      const agentKey = `${selfServerId ?? "local"}:${sc.agentId}`;
       if (r.item_type === "provider_switch" && r.extra) {
         curModel = r.extra;
       }
-      if (r.item_type === "tool_call" && r.extra) {
-        tools.push({ tsMs, name: r.extra });
+      if (r.item_type === "tool_call") {
+        if (r.extra) tools.push({ tsMs, name: r.extra });
+        const detectedSkills = extractSkillNamesFromToolDetail(r.tool_path, r.tool_cmd);
+        for (const skName of detectedSkills) {
+          skills.push({ tsMs, name: skName, agentKey });
+        }
       }
 
       const rawProv = r.prov ?? meta?.provider;
       const agentLabel = normalizeAgentLabel(rawProv);
       const providerFamily = normalizeProviderFamily(rawProv);
       const model = prettifyModelName(curModel || meta?.model, providerFamily);
-      const agentKey = `${selfServerId ?? "local"}:${sc.agentId}`;
 
       if (r.item_type === "user_message" && !sc.isSubagent) {
         prompts.push({
@@ -298,7 +315,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
     db.close();
   }
 
-  const data: HostRawData = { serverId: selfServerId, hostLabel, prompts, turns, tools };
+  const data: HostRawData = { serverId: selfServerId, hostLabel, prompts, turns, tools, skills };
   cachedLocal = { mtimeMs: effectiveMtime, loadedAt: Date.now(), data };
   return data;
 }

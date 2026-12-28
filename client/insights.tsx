@@ -17,6 +17,57 @@ import { messages } from "./translations";
 const TOP_LIMIT_OPTIONS: readonly TopLimit[] = [5, 10, 20, 50, 100];
 const PAGE_SIZE = 10;
 
+function TopLimitPills({
+  value,
+  palette,
+  onChange,
+}: {
+  value: TopLimit;
+  palette: BentoPalette;
+  onChange: (limit: TopLimit) => void;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        padding: 2,
+        borderRadius: 7,
+        backgroundColor: palette.pillGroupBg,
+        gap: 1.5,
+      }}
+    >
+      {TOP_LIMIT_OPTIONS.map((n) => {
+        const active = value === n;
+        return (
+          <Pressable
+            key={n}
+            accessibilityRole="button"
+            accessibilityLabel={`Top ${n}`}
+            onPress={() => onChange(n)}
+            style={{
+              paddingHorizontal: 6,
+              paddingVertical: 3,
+              borderRadius: 5,
+              backgroundColor: active ? palette.pillActiveBg : "transparent",
+            }}
+          >
+            <Text
+              style={{
+                color: active ? palette.pillActiveFg : palette.pillInactiveFg,
+                fontSize: 10.5,
+                fontWeight: "600",
+              }}
+            >
+              {String(n)}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 function PaginationBar({
   page,
   totalItems,
@@ -93,8 +144,12 @@ export function DeepInsightsSection({
   onWorkspaceToolTabChange,
   tokenTrendGranularity,
   onTokenTrendGranularityChange,
-  topLimit,
-  onTopLimitChange,
+  modelsTopLimit,
+  onModelsTopLimitChange,
+  threadsTopLimit,
+  onThreadsTopLimitChange,
+  workspaceToolTopLimit,
+  onWorkspaceToolTopLimitChange,
   onOpenAgent,
 }: {
   data: WrappedStatsOutput;
@@ -107,8 +162,12 @@ export function DeepInsightsSection({
   onWorkspaceToolTabChange: (tab: WorkspaceToolTab) => void;
   tokenTrendGranularity: TokenTrendGranularity;
   onTokenTrendGranularityChange: (g: TokenTrendGranularity) => void;
-  topLimit: TopLimit;
-  onTopLimitChange: (limit: TopLimit) => void;
+  modelsTopLimit: TopLimit;
+  onModelsTopLimitChange: (limit: TopLimit) => void;
+  threadsTopLimit: TopLimit;
+  onThreadsTopLimitChange: (limit: TopLimit) => void;
+  workspaceToolTopLimit: TopLimit;
+  onWorkspaceToolTopLimitChange: (limit: TopLimit) => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
 }) {
   const { t } = useTranslation(messages);
@@ -118,20 +177,24 @@ export function DeepInsightsSection({
   const [threadsPage, setThreadsPage] = useState(0);
   const [projToolsPage, setProjToolsPage] = useState(0);
 
-  // Reset pagination when limit/tab/data changes
+  // Reset pagination independently per card when its limit/tab or dataset changes
   useEffect(() => {
     setModelsPage(0);
     setThreadsPage(0);
     setProjToolsPage(0);
-  }, [topLimit, data.totalPrompts, data.tokens.total]);
+  }, [data.totalPrompts, data.tokens.total]);
 
   useEffect(() => {
     setModelsPage(0);
-  }, [breakdownMode]);
+  }, [breakdownMode, modelsTopLimit]);
+
+  useEffect(() => {
+    setThreadsPage(0);
+  }, [threadsTopLimit]);
 
   useEffect(() => {
     setProjToolsPage(0);
-  }, [workspaceToolTab]);
+  }, [workspaceToolTab, workspaceToolTopLimit]);
 
   useEffect(() => {
     setSelectedTrendDate(null);
@@ -191,7 +254,7 @@ export function DeepInsightsSection({
           ? b.hours - a.hours || b.prompts - a.prompts
           : b.prompts - a.prompts || b.tokens - a.tokens,
     )
-    .slice(0, topLimit);
+    .slice(0, modelsTopLimit);
 
   const sortedAgents = [...data.agentsRank]
     .sort((a, b) =>
@@ -201,30 +264,37 @@ export function DeepInsightsSection({
           ? b.hours - a.hours || b.prompts - a.prompts
           : b.prompts - a.prompts || b.tokens - a.tokens,
     )
-    .slice(0, topLimit);
+    .slice(0, modelsTopLimit);
 
   const visibleModels = sortedModels.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
   const visibleAgents = sortedAgents.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
 
-  const cappedThreads = data.topThreads.slice(0, topLimit);
+  const cappedThreads = data.topThreads.slice(0, threadsTopLimit);
   const visibleThreads = cappedThreads.slice(
     threadsPage * PAGE_SIZE,
     (threadsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedProjects = data.topProjects.slice(0, topLimit);
+  const cappedProjects = data.topProjects.slice(0, workspaceToolTopLimit);
   const visibleProjects = cappedProjects.slice(
     projToolsPage * PAGE_SIZE,
     (projToolsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedTools = data.topTools.slice(0, topLimit);
+  const cappedSkills = data.topSkills.slice(0, workspaceToolTopLimit);
+  const visibleSkills = cappedSkills.slice(
+    projToolsPage * PAGE_SIZE,
+    (projToolsPage + 1) * PAGE_SIZE,
+  );
+
+  const cappedTools = data.topTools.slice(0, workspaceToolTopLimit);
   const visibleTools = cappedTools.slice(
     projToolsPage * PAGE_SIZE,
     (projToolsPage + 1) * PAGE_SIZE,
   );
 
   const maxProj = Math.max(...data.topProjects.map((p) => p.prompts), 1);
+  const maxSkill = Math.max(...data.topSkills.map((sk) => sk.calls), 1);
   const maxTool = Math.max(...data.topTools.map((tl) => tl.calls), 1);
 
   const metricNameLabel =
@@ -554,68 +624,20 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* SECTION 3: Deep Insights Header + Global Top N Selector */}
-      <View
+      {/* SECTION 3: Deep Insights Header */}
+      <Text
         style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          flexWrap: "wrap",
-          gap: 8,
+          color: palette.headerMuted,
+          fontSize: 12,
+          fontWeight: "800",
+          letterSpacing: 0.6,
+          textTransform: "uppercase",
           paddingHorizontal: 2,
           marginTop: 4,
         }}
       >
-        <Text
-          style={{
-            color: palette.headerMuted,
-            fontSize: 12,
-            fontWeight: "800",
-            letterSpacing: 0.6,
-            textTransform: "uppercase",
-          }}
-        >
-          {t("secDeepTitle")}
-        </Text>
-
-        {/* Top 5 | 10 | 20 | 50 | 100 */}
-        <View
-          style={{
-            flexDirection: "row",
-            padding: 2.5,
-            borderRadius: 9,
-            backgroundColor: palette.pillGroupBg,
-            gap: 2,
-          }}
-        >
-          {TOP_LIMIT_OPTIONS.map((n) => {
-            const active = topLimit === n;
-            return (
-              <Pressable
-                key={n}
-                accessibilityRole="button"
-                onPress={() => onTopLimitChange(n)}
-                style={{
-                  paddingHorizontal: 8,
-                  paddingVertical: 4,
-                  borderRadius: 7,
-                  backgroundColor: active ? palette.pillActiveBg : "transparent",
-                }}
-              >
-                <Text
-                  style={{
-                    color: active ? palette.pillActiveFg : palette.pillInactiveFg,
-                    fontSize: 11.5,
-                    fontWeight: "600",
-                  }}
-                >
-                  {`Top ${n}`}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
+        {t("secDeepTitle")}
+      </Text>
 
       {/* Row 1: Models & Agents + Usage Habits */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
@@ -644,41 +666,48 @@ export function DeepInsightsSection({
               {t("modelsAgentsCard")}
             </Text>
 
-            <View
-              style={{
-                flexDirection: "row",
-                padding: 2,
-                borderRadius: 8,
-                backgroundColor: palette.pillGroupBg,
-                gap: 2,
-              }}
-            >
-              {(["model_agent", "agent"] as const).map((mode) => {
-                const active = breakdownMode === mode;
-                return (
-                  <Pressable
-                    key={mode}
-                    accessibilityRole="button"
-                    onPress={() => onBreakdownModeChange(mode)}
-                    style={{
-                      paddingHorizontal: 9,
-                      paddingVertical: 4,
-                      borderRadius: 6,
-                      backgroundColor: active ? palette.pillActiveBg : "transparent",
-                    }}
-                  >
-                    <Text
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <TopLimitPills
+                value={modelsTopLimit}
+                palette={palette}
+                onChange={onModelsTopLimitChange}
+              />
+              <View
+                style={{
+                  flexDirection: "row",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: palette.pillGroupBg,
+                  gap: 2,
+                }}
+              >
+                {(["model_agent", "agent"] as const).map((mode) => {
+                  const active = breakdownMode === mode;
+                  return (
+                    <Pressable
+                      key={mode}
+                      accessibilityRole="button"
+                      onPress={() => onBreakdownModeChange(mode)}
                       style={{
-                        color: active ? palette.pillActiveFg : palette.pillInactiveFg,
-                        fontSize: 11,
-                        fontWeight: "600",
+                        paddingHorizontal: 9,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        backgroundColor: active ? palette.pillActiveBg : "transparent",
                       }}
                     >
-                      {mode === "model_agent" ? t("tabModelAgent") : t("tabByAgent")}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <Text
+                        style={{
+                          color: active ? palette.pillActiveFg : palette.pillInactiveFg,
+                          fontSize: 11,
+                          fontWeight: "600",
+                        }}
+                      >
+                        {mode === "model_agent" ? t("tabModelAgent") : t("tabByAgent")}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
           </View>
 
@@ -1079,11 +1108,26 @@ export function DeepInsightsSection({
             gap: 10,
           }}
         >
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-            <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-              {`${t("topThreadsCard")} Top ${topLimit}`}
-            </Text>
-            <Text style={{ color: palette.insightMuted, fontSize: 11 }}>{t("topThreadsSub")}</Text>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
+                {`${t("topThreadsCard")} Top ${threadsTopLimit}`}
+              </Text>
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>{t("topThreadsSub")}</Text>
+            </View>
+            <TopLimitPills
+              value={threadsTopLimit}
+              palette={palette}
+              onChange={onThreadsTopLimitChange}
+            />
           </View>
 
           {visibleThreads.length === 0 ? (
@@ -1161,7 +1205,7 @@ export function DeepInsightsSection({
           )}
         </View>
 
-        {/* Card D: Top N Workspaces OR Extension/MCP Tools (Paginated) */}
+        {/* Card D: Top N Workspaces / Skills / Extension Tools (Paginated) */}
         <View
           style={{
             flex: compact ? undefined : 0.95,
@@ -1184,50 +1228,69 @@ export function DeepInsightsSection({
           >
             <View style={{ gap: 2 }}>
               <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-                {workspaceToolTab === "workspaces" ? t("workspacesCard") : t("toolsCard")}
+                {workspaceToolTab === "workspaces"
+                  ? t("workspacesCard")
+                  : workspaceToolTab === "skills"
+                    ? t("skillsCard")
+                    : t("toolsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
                 {workspaceToolTab === "workspaces"
                   ? `${data.topProjects.length} ${t("workspacesCountUnit")}`
-                  : `${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
+                  : workspaceToolTab === "skills"
+                    ? `${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")}`
+                    : `${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
               </Text>
             </View>
 
-            <View
-              style={{
-                flexDirection: "row",
-                padding: 2,
-                borderRadius: 8,
-                backgroundColor: palette.pillGroupBg,
-                gap: 2,
-              }}
-            >
-              {(["workspaces", "tools"] as const).map((tab) => {
-                const active = workspaceToolTab === tab;
-                return (
-                  <Pressable
-                    key={tab}
-                    accessibilityRole="button"
-                    onPress={() => onWorkspaceToolTabChange(tab)}
-                    style={{
-                      paddingHorizontal: 9,
-                      paddingVertical: 4,
-                      borderRadius: 6,
-                      backgroundColor: active ? palette.pillActiveBg : "transparent",
-                    }}
-                  >
-                    <Text
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <TopLimitPills
+                value={workspaceToolTopLimit}
+                palette={palette}
+                onChange={onWorkspaceToolTopLimitChange}
+              />
+              <View
+                style={{
+                  flexDirection: "row",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: palette.pillGroupBg,
+                  gap: 2,
+                }}
+              >
+                {(["workspaces", "skills", "tools"] as const).map((tab) => {
+                  const active = workspaceToolTab === tab;
+                  const lbl =
+                    tab === "workspaces"
+                      ? t("tabWorkspaces")
+                      : tab === "skills"
+                        ? t("tabSkills")
+                        : t("tabTools");
+                  return (
+                    <Pressable
+                      key={tab}
+                      accessibilityRole="button"
+                      onPress={() => onWorkspaceToolTabChange(tab)}
                       style={{
-                        color: active ? palette.pillActiveFg : palette.pillInactiveFg,
-                        fontSize: 11,
-                        fontWeight: "600",
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 6,
+                        backgroundColor: active ? palette.pillActiveBg : "transparent",
                       }}
                     >
-                      {tab === "workspaces" ? t("tabWorkspaces") : t("tabTools")}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <Text
+                        style={{
+                          color: active ? palette.pillActiveFg : palette.pillInactiveFg,
+                          fontSize: 11,
+                          fontWeight: "600",
+                        }}
+                      >
+                        {lbl}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
           </View>
 
@@ -1271,6 +1334,68 @@ export function DeepInsightsSection({
                 <PaginationBar
                   page={projToolsPage}
                   totalItems={cappedProjects.length}
+                  palette={palette}
+                  itemsUnit={t("itemsCountUnit")}
+                  onChange={setProjToolsPage}
+                />
+              </View>
+            )
+          ) : workspaceToolTab === "skills" ? (
+            visibleSkills.length === 0 ? (
+              <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
+                {t("noSkillsHint")}
+              </Text>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {visibleSkills.map((sk) => (
+                  <View key={sk.name} style={{ gap: 4 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                        <View
+                          style={{
+                            paddingHorizontal: 6,
+                            paddingVertical: 1.5,
+                            borderRadius: 5,
+                            backgroundColor: "rgba(167, 139, 250, 0.16)",
+                          }}
+                        >
+                          <Text style={{ color: "#A78BFA", fontSize: 10, fontWeight: "700" }}>
+                            SKILL
+                          </Text>
+                        </View>
+                        <Text
+                          numberOfLines={1}
+                          style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}
+                        >
+                          {sk.name}
+                        </Text>
+                      </View>
+                      <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "700" }}>
+                        {`${sk.calls.toLocaleString()}${t("timesUnitShort") ? ` ${t("timesUnitShort")}` : ""} · ${sk.sessions} ${t("sessionsUnit")}`}
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: palette.insightSubBg,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <View
+                        style={{
+                          height: "100%",
+                          width: `${Math.max(4, Math.round((sk.calls / maxSkill) * 100))}%`,
+                          borderRadius: 999,
+                          backgroundColor: "#A78BFA",
+                        }}
+                      />
+                    </View>
+                  </View>
+                ))}
+                <PaginationBar
+                  page={projToolsPage}
+                  totalItems={cappedSkills.length}
                   palette={palette}
                   itemsUnit={t("itemsCountUnit")}
                   onChange={setProjToolsPage}

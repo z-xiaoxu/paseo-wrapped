@@ -3,8 +3,10 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   type HostRawData,
   type RawPromptEvent,
+  type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
+  extractSkillNamesFromToolDetail,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
@@ -66,6 +68,7 @@ async function fetchSingleRemoteHost(
   const prompts: RawPromptEvent[] = [];
   const turns: RawTurnInterval[] = [];
   const tools: RawToolEvent[] = [];
+  const skills: RawSkillEvent[] = [];
 
   try {
     const listed = await remote.agents.list({
@@ -89,7 +92,12 @@ async function fetchSingleRemoteHost(
         provider: string;
         turnId?: string;
         timestamp: string;
-        item: { type: string; name?: string; toModel?: string };
+        item: {
+          type: string;
+          name?: string;
+          toModel?: string;
+          detail?: { filePath?: string; path?: string; command?: string };
+        };
       }> = [];
 
       try {
@@ -141,8 +149,20 @@ async function fetchSingleRemoteHost(
         if (itemType === "provider_switch" && typeof row.item.toModel === "string" && row.item.toModel) {
           curModel = row.item.toModel;
         }
-        if (itemType === "tool_call" && typeof row.item.name === "string" && row.item.name) {
-          tools.push({ tsMs, name: row.item.name });
+        if (itemType === "tool_call") {
+          if (typeof row.item.name === "string" && row.item.name) {
+            tools.push({ tsMs, name: row.item.name });
+          }
+          const detail = row.item.detail;
+          if (detail) {
+            const detected = extractSkillNamesFromToolDetail(
+              detail.filePath ?? detail.path,
+              detail.command,
+            );
+            for (const skName of detected) {
+              skills.push({ tsMs, name: skName, agentKey });
+            }
+          }
         }
 
         const rawProv = row.provider || baseProvider;
@@ -227,7 +247,7 @@ async function fetchSingleRemoteHost(
     await remote.dispose();
   }
 
-  const data: HostRawData = { serverId, hostLabel, prompts, turns, tools };
+  const data: HostRawData = { serverId: serverId, hostLabel, prompts, turns, tools, skills };
   remoteCache.set(serverId, { fetchedAt: Date.now(), data });
   return data;
 }

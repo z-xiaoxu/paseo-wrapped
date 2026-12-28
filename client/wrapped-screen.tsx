@@ -42,7 +42,9 @@ const DEFAULT_PREFS: WrappedPrefs = {
   breakdownMode: "model_agent",
   workspaceToolTab: "workspaces",
   tokenTrendGranularity: "day",
-  topLimit: 5,
+  modelsTopLimit: 5,
+  threadsTopLimit: 5,
+  workspaceToolTopLimit: 5,
 };
 
 // Module-level cache prevents visual flicker when remounting the screen between tabs
@@ -152,7 +154,9 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     breakdownMode,
     workspaceToolTab,
     tokenTrendGranularity,
-    topLimit,
+    modelsTopLimit,
+    threadsTopLimit,
+    workspaceToolTopLimit,
   } = prefs;
   const selectedMonth = prefs.selectedMonth ?? undefined;
 
@@ -917,8 +921,12 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           onWorkspaceToolTabChange={(tab) => updatePrefs({ workspaceToolTab: tab })}
           tokenTrendGranularity={tokenTrendGranularity}
           onTokenTrendGranularityChange={(g) => updatePrefs({ tokenTrendGranularity: g })}
-          topLimit={topLimit}
-          onTopLimitChange={(limit) => updatePrefs({ topLimit: limit })}
+          modelsTopLimit={modelsTopLimit}
+          onModelsTopLimitChange={(limit) => updatePrefs({ modelsTopLimit: limit })}
+          threadsTopLimit={threadsTopLimit}
+          onThreadsTopLimitChange={(limit) => updatePrefs({ threadsTopLimit: limit })}
+          workspaceToolTopLimit={workspaceToolTopLimit}
+          onWorkspaceToolTopLimitChange={(limit) => updatePrefs({ workspaceToolTopLimit: limit })}
           onOpenAgent={openAgentHandler}
         />
 
