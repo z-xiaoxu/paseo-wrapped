@@ -1,4 +1,4 @@
-import type { WrappedRange, WrappedStatsOutput } from "../shared/stats";
+import type { WrappedRange, WrappedScope, WrappedStatsOutput } from "../shared/stats";
 import type { RawTokenEvent } from "./token-store";
 
 export interface RawPromptEvent {
@@ -278,11 +278,13 @@ export function aggregateWrappedStats(input: {
   datasets: HostRawData[];
   tokenEvents: RawTokenEvent[];
   tokenSources: string[];
+  scope: WrappedScope;
   range: WrappedRange;
   month?: string;
   timezoneOffsetMinutes: number;
   hostLabel: string;
   selfServerId: string | null;
+  connectedOnlineHosts: number;
   nowMs?: number;
 }): WrappedStatsOutput {
   const nowMs = input.nowMs ?? Date.now();
@@ -292,8 +294,10 @@ export function aggregateWrappedStats(input: {
   const allTurns: RawTurnInterval[] = [];
   const allTools: RawToolEvent[] = [];
   const allSkills: RawSkillEvent[] = [];
+  const includedHostLabels: string[] = [];
 
   for (const ds of input.datasets) {
+    includedHostLabels.push(ds.hostLabel);
     for (const p of ds.prompts) allPrompts.push(p);
     for (const t of ds.turns) allTurns.push(t);
     for (const tl of ds.tools) allTools.push(tl);
@@ -905,8 +909,11 @@ export function aggregateWrappedStats(input: {
     totalInputAll > 0 ? Math.round((totCacheRead * 1000) / totalInputAll) / 10 : 0;
 
   return {
+    scope: input.scope,
     hostLabel: input.hostLabel,
     selfServerId: input.selfServerId,
+    connectedOnlineHosts: input.connectedOnlineHosts,
+    includedHostLabels,
     availableMonths,
     activeMonth,
     mainModel: {
@@ -956,6 +963,7 @@ export function aggregateWrappedStats(input: {
       reasoning: totReasoning,
       cacheHitPct,
       sources: input.tokenSources,
+      localOnlyInAllHosts: input.scope === "all" && includedHostLabels.length > 1,
     },
     tokenTrends: {
       day: dailyTrend,

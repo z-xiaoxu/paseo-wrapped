@@ -291,10 +291,13 @@ export function DeepInsightsSection({
   const maxSkill = Math.max(...data.topSkills.map((sk) => sk.calls), 1);
   const maxTool = Math.max(...data.topTools.map((tl) => tl.calls), 1);
 
+  const tokenBaseNote = tk.localOnlyInAllHosts
+    ? t("secTokenCurrentHostNote")
+    : t("secTokenLocalNote");
   const tokenSourcesNote =
     tk.sources.length > 0
-      ? `${t("secTokenLocalNote")} · ${tk.sources.join(" · ")}`
-      : t("secTokenLocalNote");
+      ? `${tokenBaseNote} · ${tk.sources.join(" · ")}`
+      : tokenBaseNote;
 
   const trendChartHeight = compact ? 148 : 192;
   const trendBarMaxH = compact ? 104 : 142;
@@ -1047,9 +1050,10 @@ export function DeepInsightsSection({
             <View style={{ gap: 4 }}>
               {visibleThreads.map((th, idx) => {
                 const rank = threadsPage * PAGE_SIZE + idx + 1;
+                const showHost = data.scope === "all" && data.includedHostLabels.length > 1;
                 return (
                   <Pressable
-                    key={th.agentId}
+                    key={`${th.serverId ?? "local"}:${th.agentId}`}
                     accessibilityRole="button"
                     disabled={!onOpenAgent}
                     onPress={() => onOpenAgent?.(th.agentId, th.serverId ?? undefined)}
@@ -1083,7 +1087,9 @@ export function DeepInsightsSection({
                         {th.title}
                       </Text>
                       <Text numberOfLines={1} style={{ color: palette.insightMuted, fontSize: 11, marginTop: 1 }}>
-                        {`${th.agentLabel} · ${th.model}`}
+                        {showHost
+                          ? `${th.agentLabel} · ${th.model} · ${th.hostLabel}`
+                          : `${th.agentLabel} · ${th.model}`}
                       </Text>
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>

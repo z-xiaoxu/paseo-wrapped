@@ -151,11 +151,15 @@ export function DrilldownModal({
     }
 
     if (kind === "concurrent") {
+      const hostValue =
+        data.scope === "all" && data.includedHostLabels.length > 1
+          ? data.includedHostLabels.join(", ")
+          : data.hostLabel;
       return (
         <View>
           <KvRow label={t("kvPeakConcurrent")} value={`${data.peakConcurrent.count}`} theme={theme} />
           <KvRow label={t("kvOccurredAt")} value={data.peakConcurrent.at ?? "—"} theme={theme} />
-          <KvRow label={t("kvHost")} value={data.hostLabel} theme={theme} last />
+          <KvRow label={t("kvHost")} value={hostValue} theme={theme} last />
         </View>
       );
     }

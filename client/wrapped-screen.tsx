@@ -29,6 +29,7 @@ import { exportWrappedPosterPng } from "./web";
 
 const DEFAULT_PREFS: WrappedPrefs = {
   visualStyle: "wrapped",
+  scope: "local",
   range: "30d",
   selectedMonth: null,
   breakdownMode: "model_agent",
@@ -138,6 +139,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
   const {
     visualStyle,
+    scope,
     range,
     breakdownMode,
     tokenTrendGranularity,
@@ -159,9 +161,10 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const palette = useMemo(() => resolvePalette(visualStyle, theme), [visualStyle, theme]);
 
   const query = useQuery({
-    queryKey: ["paseo-wrapped", host.id, range, selectedMonth ?? "", tzOffset],
+    queryKey: ["paseo-wrapped", host.id, scope, range, selectedMonth ?? "", tzOffset],
     queryFn: () =>
       fetchStats({
+        scope,
         range,
         month: range === "month" ? selectedMonth : undefined,
         timezoneOffsetMinutes: tzOffset,
@@ -173,10 +176,13 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const compact = layout.compact;
 
   // Locked, unambiguous semantics:
-  // - Hero model & model breakdown prefer Tokens (falling back to Prompts when no CLI token logs exist)
+  // - In All Hosts merged mode, Hero & model ranking use Prompts so all fused hosts contribute evenly
+  // - In Local mode, Hero & model ranking prefer Tokens (falling back to Prompts when no CLI token logs exist)
   // - Busiest hour & heatmap stay locked to Prompts
+  const isMultiHostMerged =
+    data !== undefined && data.scope === "all" && data.includedHostLabels.length > 1;
   const heroMetric: WrappedMetric =
-    data && data.tokens.total > 0 ? "tokens" : "prompts";
+    !isMultiHostMerged && data && data.tokens.total > 0 ? "tokens" : "prompts";
 
   const availableMonths = data?.availableMonths ?? [];
   const displayedMonth =
@@ -222,11 +228,15 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     if (!data) return;
     const mm = data.mainModel[heroMetric];
     const bh = data.busiestHour.prompts;
+    const scopeBadge =
+      data.scope === "all" && data.includedHostLabels.length > 1
+        ? `${t("scopeAll")} (${data.includedHostLabels.length})`
+        : data.hostLabel;
 
     const ok = exportWrappedPosterPng(data, heroMetric, palette, {
       brandTitle: t("brandTitle"),
       periodLabel,
-      scopeBadge: data.hostLabel,
+      scopeBadge,
       mainModelKicker: t("mainModelKicker"),
       mainModelSub: formatMainSub(mm, heroMetric),
       concurrentLabel: t("concurrentLabel"),
@@ -645,7 +655,9 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             >
               <View style={{ width: 6, height: 6, borderRadius: 999, backgroundColor: "#22C55E" }} />
               <Text style={{ color: palette.headerMuted, fontSize: 11.5, fontWeight: "600" }}>
-                {data.hostLabel}
+                {data.scope === "all" && data.includedHostLabels.length > 1
+                  ? data.includedHostLabels.join(" + ")
+                  : data.hostLabel}
               </Text>
             </View>
             <Text style={{ color: palette.headerMuted, fontSize: compact ? 13 : 15, fontWeight: "600" }}>
@@ -657,6 +669,35 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           </View>
 
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            {data.connectedOnlineHosts > 0 ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  padding: 3,
+                  borderRadius: 10,
+                  backgroundColor: palette.pillGroupBg,
+                  gap: 2,
+                }}
+              >
+                <PillButton
+                  label={t("scopeLocal")}
+                  active={scope === "local"}
+                  onPress={() => updatePrefs({ scope: "local" })}
+                  activeBg={palette.pillActiveBg}
+                  activeFg={palette.pillActiveFg}
+                  inactiveFg={palette.pillInactiveFg}
+                />
+                <PillButton
+                  label={`${t("scopeAll")} (${data.connectedOnlineHosts + 1})`}
+                  active={scope === "all"}
+                  onPress={() => updatePrefs({ scope: "all" })}
+                  activeBg={palette.pillActiveBg}
+                  activeFg={palette.pillActiveFg}
+                  inactiveFg={palette.pillInactiveFg}
+                />
+              </View>
+            ) : null}
+
             <View
               style={{
                 flexDirection: "row",

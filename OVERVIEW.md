@@ -4,7 +4,7 @@ Paseo Wrapped adds a single-screen usage retrospective to Paseo, displaying your
 
 The server side reads the selected Paseo daemon's local SQLite database (`paseo.db`) and agent metadata files (`agents/`) in read-only mode to aggregate prompt counts, turn intervals, concurrency peaks, active days, top threads, workspaces, skills (detected from `SKILL.md` reads), and MCP/extension tool calls (with generic built-in file, shell, web, and harness tools filtered out). It also reads local session logs from installed coding-agent CLIs on that daemon host to report token totals, cache hit rates, and daily, weekly, monthly, and yearly token trends.
 
-When Paseo connects to multiple hosts, use Paseo's native host picker at the top of the screen to switch between daemons so all metrics stay scoped to the selected host.
+When you select **All Hosts**, the plugin queries online connected hosts through the Paseo SDK to merge prompts, agent hours, peak concurrency, active days, top threads, workspaces, skills, and MCP/extension tool calls across hosts.
 
 ## Setup
 
@@ -18,8 +18,8 @@ No accounts, API keys, or external tools are required. Install the plugin on eac
   2. **Resource Consumption**: Total token usage panorama (Cache Read, Input, Output, Reasoning, and cache hit rate) paired with a full-width trend chart supporting Day, Week, Month, and Year granularities.
   3. **Models & Usage Habits**: `Model + Agent` and `By Agent` leaderboard alongside current streak, best streak, average prompts per active day, and Mon–Sun prompt rhythm.
   4. **Details**: Four independent cards for Top Threads (clickable to jump directly into the agent in Paseo), Top Workspaces, Skills Used, and MCP & Extension Tools. Every list card has its own Top 5 / 10 / 20 / 50 / 100 selector and automatic 10-per-page pagination.
-- Supports `7D`, `30D`, `All`, and monthly stepping (`YYYY-MM`), plus a toggle between the high-contrast Wrapped palette and the Paseo system theme.
-- Persists your selected theme, time range, monthly cursor, token trend granularity, model breakdown mode, and per-card Top N limits per host using Paseo plugin settings (`<PASEO_HOME>/plugin-settings/`).
+- Supports `Local` / `All Hosts` scope switching (when multiple online hosts are connected), `7D`, `30D`, `All`, and monthly stepping (`YYYY-MM`), plus a toggle between the high-contrast Wrapped palette and the Paseo system theme.
+- Persists your selected theme, host scope, time range, monthly cursor, token trend granularity, model breakdown mode, and per-card Top N limits per host using Paseo plugin settings (`<PASEO_HOME>/plugin-settings/`).
 - Exports a clean 2x PNG poster of the top 7-card Bento grid on Desktop and Web using local canvas rendering.
 - Reads only local files on the daemon host: `<PASEO_HOME>/paseo.db`, `<PASEO_HOME>/agents/`, and optional local CLI token logs under `~/.gemini/antigravity-cli/brain/*/transcript.jsonl`, `~/.codex/sessions/`, `~/.codex/archived_sessions/`, `~/.pi/agent/sessions/`, and `~/.claude/projects/`. No external network requests are made and no data leaves your Paseo daemons.
-- Limitations: all statistics reflect the currently selected Paseo host; PNG poster export is available on Desktop and Web clients.
+- Limitations: in All Hosts mode, Paseo activity (prompts, hours, concurrency, threads, workspaces, skills, and MCP/extension tool calls) merges across online connected hosts, while local CLI token logs are read from the currently selected host only. PNG poster export is available on Desktop and Web clients.

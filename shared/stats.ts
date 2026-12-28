@@ -1,6 +1,9 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
+export const WrappedScopeSchema = z.enum(["local", "all"]);
+export type WrappedScope = z.infer<typeof WrappedScopeSchema>;
+
 export const WrappedRangeSchema = z.enum(["7d", "30d", "all", "month"]);
 export type WrappedRange = z.infer<typeof WrappedRangeSchema>;
 
@@ -63,6 +66,7 @@ export const TokenSummarySchema = z.object({
   reasoning: z.number(),
   cacheHitPct: z.number(),
   sources: z.array(z.string()),
+  localOnlyInAllHosts: z.boolean(),
 });
 
 export const ModelRankEntrySchema = z.object({
@@ -122,8 +126,11 @@ export const ToolRankEntrySchema = z.object({
 });
 
 export const WrappedStatsOutputSchema = z.object({
+  scope: WrappedScopeSchema,
   hostLabel: z.string(),
   selfServerId: z.string().nullable(),
+  connectedOnlineHosts: z.number(),
+  includedHostLabels: z.array(z.string()),
   availableMonths: z.array(z.string()),
   activeMonth: z.string().nullable(),
   mainModel: z.object({
@@ -197,6 +204,7 @@ export type WrappedStatsOutput = z.infer<typeof WrappedStatsOutputSchema>;
 
 export const WrappedPrefsSchema = z.object({
   visualStyle: VisualStyleSchema.default("wrapped"),
+  scope: WrappedScopeSchema.default("local"),
   range: WrappedRangeSchema.default("30d"),
   selectedMonth: z.string().nullable().default(null),
   breakdownMode: BreakdownModeSchema.default("model_agent"),
@@ -219,6 +227,7 @@ export const wrappedPrefsSettings = defineSettings({
 export const getWrappedStatsRpc = defineRpc({
   name: "wrapped.get_stats",
   input: z.object({
+    scope: WrappedScopeSchema.default("local"),
     range: WrappedRangeSchema,
     month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
     timezoneOffsetMinutes: z.number().int(),
