@@ -16,33 +16,74 @@ import { messages } from "./translations";
 const TOP_LIMIT_OPTIONS: readonly TopLimit[] = [5, 10, 20, 50, 100];
 const PAGE_SIZE = 10;
 
+function getEffectiveTopOptions(totalCount: number): TopLimit[] {
+  if (totalCount <= 5) return [];
+  const opts: TopLimit[] = [];
+  for (const n of TOP_LIMIT_OPTIONS) {
+    opts.push(n);
+    if (n >= totalCount) break;
+  }
+  return opts;
+}
+
+function formatListCountMeta(
+  shownCount: number,
+  totalCount: number,
+  showingPrefix: string,
+  totalPrefix: string,
+  unit: string,
+): string {
+  if (totalCount === 0) return `${totalPrefix} 0 ${unit}`;
+  if (shownCount >= totalCount) return `${totalPrefix} ${totalCount} ${unit}`;
+  return `${showingPrefix} ${shownCount} / ${totalPrefix} ${totalCount} ${unit}`;
+}
+
 function TopLimitPills({
   value,
+  totalCount,
+  label,
   palette,
   onChange,
 }: {
   value: TopLimit;
+  totalCount: number;
+  label: string;
   palette: BentoPalette;
   onChange: (limit: TopLimit) => void;
 }) {
+  const options = getEffectiveTopOptions(totalCount);
+  if (options.length === 0) return null;
+  const effectiveActive = options.includes(value) ? value : options[options.length - 1];
+
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
         padding: 2,
+        paddingLeft: 7,
         borderRadius: 7,
         backgroundColor: palette.pillGroupBg,
-        gap: 1.5,
+        gap: 2,
       }}
     >
-      {TOP_LIMIT_OPTIONS.map((n) => {
-        const active = value === n;
+      <Text
+        style={{
+          color: palette.pillInactiveFg,
+          fontSize: 10.5,
+          fontWeight: "600",
+          marginRight: 3,
+        }}
+      >
+        {label}
+      </Text>
+      {options.map((n) => {
+        const active = effectiveActive === n;
         return (
           <Pressable
             key={n}
             accessibilityRole="button"
-            accessibilityLabel={`Top ${n}`}
+            accessibilityLabel={`${label} ${n}`}
             onPress={() => onChange(n)}
             style={{
               paddingHorizontal: 6,
@@ -632,13 +673,28 @@ export function DeepInsightsSection({
               gap: 8,
             }}
           >
-            <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-              {t("modelsAgentsCard")}
-            </Text>
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
+                {t("modelsAgentsCard")}
+              </Text>
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+                {formatListCountMeta(
+                  breakdownMode === "model_agent" ? sortedModels.length : sortedAgents.length,
+                  breakdownMode === "model_agent" ? data.modelsRank.length : data.agentsRank.length,
+                  t("showingTopPrefix"),
+                  t("totalOnlyPrefix"),
+                  t("itemsCountUnit"),
+                )}
+              </Text>
+            </View>
 
             <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
               <TopLimitPills
                 value={modelsTopLimit}
+                totalCount={
+                  breakdownMode === "model_agent" ? data.modelsRank.length : data.agentsRank.length
+                }
+                label={t("topLimitLabel")}
                 palette={palette}
                 onChange={onModelsTopLimitChange}
               />
@@ -1041,10 +1097,20 @@ export function DeepInsightsSection({
               <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
                 {t("topThreadsCard")}
               </Text>
-              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>{t("topThreadsSub")}</Text>
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+                {`${t("topThreadsSub")} · ${formatListCountMeta(
+                  cappedThreads.length,
+                  data.topThreads.length,
+                  t("showingTopPrefix"),
+                  t("totalOnlyPrefix"),
+                  t("itemsCountUnit"),
+                )}`}
+              </Text>
             </View>
             <TopLimitPills
               value={threadsTopLimit}
+              totalCount={data.topThreads.length}
+              label={t("topLimitLabel")}
               palette={palette}
               onChange={onThreadsTopLimitChange}
             />
@@ -1144,11 +1210,19 @@ export function DeepInsightsSection({
                 {t("workspacesCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${data.topProjects.length} ${t("workspacesCountUnit")}`}
+                {formatListCountMeta(
+                  cappedProjects.length,
+                  data.topProjects.length,
+                  t("showingTopPrefix"),
+                  t("totalOnlyPrefix"),
+                  t("workspacesCountUnit"),
+                )}
               </Text>
             </View>
             <TopLimitPills
               value={workspacesTopLimit}
+              totalCount={data.topProjects.length}
+              label={t("topLimitLabel")}
               palette={palette}
               onChange={onWorkspacesTopLimitChange}
             />
@@ -1227,11 +1301,19 @@ export function DeepInsightsSection({
                 {t("skillsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")}`}
+                {`${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")} · ${formatListCountMeta(
+                  cappedSkills.length,
+                  data.topSkills.length,
+                  t("showingTopPrefix"),
+                  t("totalOnlyPrefix"),
+                  t("itemsCountUnit"),
+                )}`}
               </Text>
             </View>
             <TopLimitPills
               value={skillsTopLimit}
+              totalCount={data.topSkills.length}
+              label={t("topLimitLabel")}
               palette={palette}
               onChange={onSkillsTopLimitChange}
             />
@@ -1321,11 +1403,19 @@ export function DeepInsightsSection({
                 {t("toolsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
+                {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")} · ${formatListCountMeta(
+                  cappedTools.length,
+                  data.topTools.length,
+                  t("showingTopPrefix"),
+                  t("totalOnlyPrefix"),
+                  t("itemsCountUnit"),
+                )}`}
               </Text>
             </View>
             <TopLimitPills
               value={toolsTopLimit}
+              totalCount={data.topTools.length}
+              label={t("topLimitLabel")}
               palette={palette}
               onChange={onToolsTopLimitChange}
             />
