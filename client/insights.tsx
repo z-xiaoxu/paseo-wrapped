@@ -189,7 +189,7 @@ export function DeepInsightsSection({
     setWorkspacesPage(0);
     setSkillsPage(0);
     setToolsPage(0);
-  }, [data.totalPrompts, data.tokens.total]);
+  }, [data.hostLabel, data.scope, data.activeMonth, data.totalPrompts]);
 
   useEffect(() => { setModelsPage(0); }, [breakdownMode, modelsTopLimit]);
   useEffect(() => { setThreadsPage(0); }, [threadsTopLimit]);
@@ -202,17 +202,18 @@ export function DeepInsightsSection({
   const pad = compact ? 16 : 22;
 
   // Zone 2: Token Panorama
+  // Reasoning is a subset of Output in Codex/Pi logs, so the bar splits Output into
+  // non-reasoning output + reasoning to keep all 4 bar segments mutually exclusive and sum to tk.total.
   const tk = data.tokens;
+  const reasoningClamped = Math.min(tk.reasoning, tk.output);
+  const nonReasoningOutput = Math.max(0, tk.output - reasoningClamped);
   const tokenSegs = [
-    { key: "cacheRead", label: t("tokCacheRead"), val: tk.cacheRead, color: "#34D399" },
-    { key: "input", label: t("tokInputNew"), val: tk.inputUncached, color: "#5B9BFF" },
-    { key: "output", label: t("tokOutput"), val: tk.output, color: "#F08754" },
-    { key: "reasoning", label: t("tokReasoning"), val: tk.reasoning, color: "#C084FC" },
+    { key: "cacheRead", label: t("tokCacheRead"), barVal: tk.cacheRead, displayVal: tk.cacheRead, color: "#34D399" },
+    { key: "input", label: t("tokInputNew"), barVal: tk.inputUncached, displayVal: tk.inputUncached, color: "#5B9BFF" },
+    { key: "output", label: t("tokOutput"), barVal: nonReasoningOutput, displayVal: tk.output, color: "#F08754" },
+    { key: "reasoning", label: t("tokReasoning"), barVal: reasoningClamped, displayVal: tk.reasoning, color: "#C084FC" },
   ];
-  const tokenBarTotal = Math.max(
-    tk.cacheRead + tk.inputUncached + tk.output + tk.reasoning,
-    1,
-  );
+  const tokenBarTotal = Math.max(tk.total, 1);
 
   const activeTrendList = data.tokenTrends[tokenTrendGranularity] ?? data.tokenTrends.day;
   const maxTrendVal = Math.max(...activeTrendList.map((d) => d.tokens), 1);
@@ -413,12 +414,12 @@ export function DeepInsightsSection({
           >
             {tk.total > 0
               ? tokenSegs
-                  .filter((s) => s.val > 0)
+                  .filter((s) => s.barVal > 0)
                   .map((s) => (
                     <View
                       key={s.key}
                       style={{
-                        flex: Math.max(s.val / tokenBarTotal, 0.015),
+                        flex: Math.max(s.barVal / tokenBarTotal, 0.015),
                         height: "100%",
                         borderRadius: 999,
                         backgroundColor: s.color,
@@ -448,7 +449,7 @@ export function DeepInsightsSection({
                   </Text>
                 </View>
                 <Text style={{ color: palette.tokenCardFg, fontSize: 12.5, fontWeight: "700" }}>
-                  {formatTokensCompact(s.val)}
+                  {formatTokensCompact(s.displayVal)}
                 </Text>
               </View>
             ))}

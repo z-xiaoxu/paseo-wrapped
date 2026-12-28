@@ -26,6 +26,7 @@ export interface RawTurnInterval {
 export interface RawToolEvent {
   tsMs: number;
   name: string;
+  isMcp?: boolean;
 }
 
 export interface RawSkillEvent {
@@ -43,13 +44,28 @@ export interface HostRawData {
   skills: RawSkillEvent[];
 }
 
-const SKILL_PATH_RE = /\/skills\/([a-zA-Z0-9_.-]+)\/SKILL\.md/g;
+const SKILL_PATH_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
 const DESTRUCTIVE_CMD_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
+const WRITE_TOOL_NAMES = new Set([
+  "write_file",
+  "edit_file",
+  "delete_file",
+  "apply_patch",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "write",
+  "edit",
+  "multiedit",
+]);
 
 export function extractSkillNamesFromToolDetail(
   filePath: string | null | undefined,
   command: string | null | undefined,
+  toolName?: string | null,
 ): string[] {
+  if (toolName && WRITE_TOOL_NAMES.has(toolName.trim().toLowerCase())) {
+    return [];
+  }
   const found = new Set<string>();
   if (filePath && filePath.includes("SKILL.md")) {
     SKILL_PATH_RE.lastIndex = 0;
@@ -102,6 +118,7 @@ const BUILTIN_TOOL_EXACT = new Set([
   "request_user_input_async",
   "ask_question",
   "sleep",
+  "schedule",
   "heartbeat",
   "sub-agent",
   "subagent",
@@ -279,6 +296,7 @@ export function aggregateWrappedStats(input: {
   tokenEvents: RawTokenEvent[];
   tokenSources: string[];
   tokenHostCount: number;
+  totalHostCount: number;
   scope: WrappedScope;
   range: WrappedRange;
   month?: string;
@@ -319,14 +337,24 @@ export function aggregateWrappedStats(input: {
         : availableMonths[availableMonths.length - 1] ?? currentMonth
       : null;
 
+  // Align 7D / 30D strictly to local calendar day boundaries (today + 6 or 29 prior days)
+  // so totals, active days, and daily trend bars agree 100%, and exclude future timestamps.
+  const nowShifted = toShiftedDate(nowMs, tz);
+  const localTodayStartUtcMs = Date.UTC(
+    nowShifted.getUTCFullYear(),
+    nowShifted.getUTCMonth(),
+    nowShifted.getUTCDate(),
+  );
+  const localTodayStartMs = localTodayStartUtcMs + tz * 60_000;
   const cutoffMs =
     input.range === "7d"
-      ? nowMs - 7 * 86_400_000
+      ? localTodayStartMs - 6 * 86_400_000
       : input.range === "30d"
-        ? nowMs - 30 * 86_400_000
+        ? localTodayStartMs - 29 * 86_400_000
         : null;
 
   const inRange = (tsMs: number): boolean => {
+    if (tsMs > nowMs + 60_000) return false;
     if (input.range === "month" && activeMonth) {
       return formatMonthKey(toShiftedDate(tsMs, tz)) === activeMonth;
     }
@@ -340,9 +368,9 @@ export function aggregateWrappedStats(input: {
   const skills = allSkills.filter((sk) => inRange(sk.tsMs));
   const tokenEvents = input.tokenEvents.filter((tk) => inRange(tk.tsMs));
 
+  // Active days and streaks are strictly derived from Paseo prompt activity to match UI labels.
   const distinctDays = new Set<string>();
   for (const p of prompts) distinctDays.add(formatDayKey(toShiftedDate(p.tsMs, tz)));
-  for (const tk of tokenEvents) distinctDays.add(formatDayKey(toShiftedDate(tk.tsMs, tz)));
   const useDailyBuckets = input.range === "7d" || distinctDays.size <= 10;
 
   const modelMap = new Map<string, ModelAcc>();
@@ -473,7 +501,7 @@ export function aggregateWrappedStats(input: {
 
   let filteredToolCallsCount = 0;
   for (const tl of tools) {
-    if (isBuiltinGenericTool(tl.name)) continue;
+    if (!tl.isMcp && isBuiltinGenericTool(tl.name)) continue;
     filteredToolCallsCount += 1;
     toolCalls.set(tl.name, (toolCalls.get(tl.name) ?? 0) + 1);
   }
@@ -666,7 +694,7 @@ export function aggregateWrappedStats(input: {
   const totalTokens = totUncached + totCacheRead + totOutput;
   const totalModelHours = Array.from(modelMap.values()).reduce((a, m) => a + m.hours, 0);
 
-  const modelsRank = Array.from(modelMap.values())
+  const allModelsRank = Array.from(modelMap.values())
     .map((m) => {
       const mTokens = m.uncached + m.cacheRead + m.output;
       const inTotal = m.uncached + m.cacheRead;
@@ -687,8 +715,9 @@ export function aggregateWrappedStats(input: {
         pctHours: totalModelHours > 0 ? Math.round((m.hours * 1000) / totalModelHours) / 10 : 0,
       };
     })
-    .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours)
-    .slice(0, 100);
+    .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours);
+
+  const modelsRank = allModelsRank.slice(0, 100);
 
   const agentsRank = Array.from(agentMap.values())
     .map((a) => {
@@ -711,10 +740,10 @@ export function aggregateWrappedStats(input: {
     })
     .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours);
 
-  const pickMain = (getter: (m: (typeof modelsRank)[number]) => number) => {
-    let best: (typeof modelsRank)[number] | null = null;
+  const pickMain = (getter: (m: (typeof allModelsRank)[number]) => number) => {
+    let best: (typeof allModelsRank)[number] | null = null;
     let bestVal = 0;
-    for (const m of modelsRank) {
+    for (const m of allModelsRank) {
       const v = getter(m);
       if (v > bestVal) {
         bestVal = v;
@@ -964,9 +993,9 @@ export function aggregateWrappedStats(input: {
       reasoning: totReasoning,
       cacheHitPct,
       sources: input.tokenSources,
-      tokenHostCount: input.tokenHostCount,
-      totalHostCount: includedHostLabels.length,
-      localOnlyInAllHosts: input.scope === "all" && input.tokenHostCount < includedHostLabels.length,
+      tokenHostCount: Math.min(input.tokenHostCount, input.totalHostCount),
+      totalHostCount: input.totalHostCount,
+      localOnlyInAllHosts: input.scope === "all" && input.tokenHostCount < input.totalHostCount,
     },
     tokenTrends: {
       day: dailyTrend,

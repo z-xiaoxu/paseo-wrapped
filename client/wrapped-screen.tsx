@@ -42,6 +42,7 @@ const DEFAULT_PREFS: WrappedPrefs = {
 };
 
 const sessionPrefsByHost = new Map<string, WrappedPrefs>();
+const pendingSaveByHost = new Map<string, WrappedPrefs>();
 
 function PillButton({
   label,
@@ -91,14 +92,12 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const [prefs, setPrefs] = useState<WrappedPrefs>(
     () => sessionPrefsByHost.get(host.id) ?? DEFAULT_PREFS,
   );
+  const [saveTick, setSaveTick] = useState(0);
   const hydratedHostRef = useRef<string | null>(null);
-  const pendingSaveRef = useRef<WrappedPrefs | null>(null);
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
 
   useEffect(() => {
     const cached = sessionPrefsByHost.get(host.id);
-    if (cached) setPrefs(cached);
+    setPrefs(cached ?? DEFAULT_PREFS);
     hydratedHostRef.current = null;
   }, [host.id]);
 
@@ -106,33 +105,37 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     if (settings.status !== "ready") return;
     if (hydratedHostRef.current !== host.id) {
       hydratedHostRef.current = host.id;
-      const merged: WrappedPrefs = { ...DEFAULT_PREFS, ...settings.values };
+      const pending = pendingSaveByHost.get(host.id);
+      const merged: WrappedPrefs = pending ?? { ...DEFAULT_PREFS, ...settings.values };
       sessionPrefsByHost.set(host.id, merged);
       setPrefs(merged);
     }
   }, [host.id, settings]);
 
+  // Serialize settings saves per host outside React state updaters to avoid revision races
+  // and prevent pending writes from leaking across hosts.
   useEffect(() => {
-    if (settings.status !== "ready" || settings.saving || !pendingSaveRef.current) return;
-    const toSave = pendingSaveRef.current;
-    pendingSaveRef.current = null;
-    void settings.save(toSave, settings.revision);
-  }, [settings]);
+    if (settings.status !== "ready" || settings.saving) return;
+    const toSave = pendingSaveByHost.get(host.id);
+    if (!toSave) return;
+    pendingSaveByHost.delete(host.id);
+    void settings.save(toSave, settings.revision).then((ok) => {
+      if (!ok && !pendingSaveByHost.has(host.id)) {
+        // Retry once on revision conflict once the latest revision arrives
+        pendingSaveByHost.set(host.id, toSave);
+      }
+    });
+  }, [host.id, settings, saveTick]);
 
   const updatePrefs = useCallback(
     (patch: Partial<WrappedPrefs>) => {
-      setPrefs((prev) => {
-        const next: WrappedPrefs = { ...prev, ...patch };
-        sessionPrefsByHost.set(host.id, next);
-        hydratedHostRef.current = host.id;
-        const cur = settingsRef.current;
-        if (cur.status === "ready" && !cur.saving) {
-          void cur.save(next, cur.revision);
-        } else {
-          pendingSaveRef.current = next;
-        }
-        return next;
-      });
+      const current = sessionPrefsByHost.get(host.id) ?? DEFAULT_PREFS;
+      const next: WrappedPrefs = { ...current, ...patch };
+      sessionPrefsByHost.set(host.id, next);
+      pendingSaveByHost.set(host.id, next);
+      hydratedHostRef.current = host.id;
+      setPrefs(next);
+      setSaveTick((n) => n + 1);
     },
     [host.id],
   );
@@ -153,9 +156,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
   const [drilldown, setDrilldown] = useState<DrilldownKind>(null);
   const [selectedHourHint, setSelectedHourHint] = useState<number | null>(null);
-  const [selectedCellHint, setSelectedCellHint] = useState<
-    WrappedStatsOutput["heatmap"][number] | null
-  >(null);
+  const [selectedCellDate, setSelectedCellDate] = useState<string | null>(null);
 
   const tzOffset = useMemo(() => new Date().getTimezoneOffset(), []);
   const palette = useMemo(() => resolvePalette(visualStyle, theme), [visualStyle, theme]);
@@ -240,7 +241,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
       concurrentLabel: t("concurrentLabel"),
       hoursLabel: t("hoursLabel"),
       busiestLabel: t("busiestLabel"),
-      busiestValue: formatHourLabel(bh, locale),
+      busiestValue: data.totalPrompts > 0 ? formatHourLabel(bh, locale) : "—",
       promptsLabel: t("promptsLabel"),
       threadLabel: t("threadLabel"),
       activeDaysLabel: t("activeDaysLabel"),
@@ -317,6 +318,9 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
       ? String(Math.round(data.peakDayHours.hours))
       : String(data.peakDayHours.hours);
   const busiestHour = data.busiestHour.prompts;
+  const selectedCellHint = selectedCellDate
+    ? data.heatmap.find((c) => c.date === selectedCellDate) ?? null
+    : null;
 
   const renderHeroCard = () => (
     <Pressable
@@ -477,7 +481,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
                 lineHeight: bigNumSize * 1.04,
               }}
             >
-              {formatHourLabel(busiestHour, locale)}
+              {data.totalPrompts > 0 ? formatHourLabel(busiestHour, locale) : "—"}
             </Text>
             <Text style={{ color: palette.limeMuted, fontSize: labelSize, fontWeight: "500", marginTop: 4 }}>
               {selectedHourHint !== null
@@ -599,7 +603,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             metric="prompts"
             compact={compact}
             palette={palette}
-            onSelectCell={setSelectedCellHint}
+            onSelectCell={(cell) => setSelectedCellDate(cell ? cell.date : null)}
           />
         </ScrollView>
       </Pressable>

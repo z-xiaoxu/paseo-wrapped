@@ -102,9 +102,14 @@ export function DrilldownModal({
       if (data.modelsRank.length === 0) {
         return <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{t("noData")}</Text>;
       }
+      const sorted = [...data.modelsRank].sort((a, b) =>
+        heroMetric === "tokens"
+          ? b.tokens - a.tokens || b.prompts - a.prompts
+          : b.prompts - a.prompts || b.tokens - a.tokens,
+      );
       return (
         <View style={{ gap: 12 }}>
-          {data.modelsRank.slice(0, 10).map((m) => {
+          {sorted.slice(0, 10).map((m) => {
             const pct = heroMetric === "tokens" ? m.pctTokens : m.pctPrompts;
             const summary =
               heroMetric === "tokens" && m.tokens > 0
@@ -178,7 +183,11 @@ export function DrilldownModal({
       const bh = data.busiestHour.prompts;
       return (
         <View>
-          <KvRow label={t("kvPeakHour")} value={formatHourLabel(bh, locale)} theme={theme} />
+          <KvRow
+            label={t("kvPeakHour")}
+            value={data.totalPrompts > 0 ? formatHourLabel(bh, locale) : "—"}
+            theme={theme}
+          />
           <KvRow
             label={t("kvPeakHourVal")}
             value={`${(data.hourly.prompts[bh] ?? 0).toLocaleString()} ${t("promptsUnitShort")}`}

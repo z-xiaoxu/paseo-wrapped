@@ -126,7 +126,8 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
     cachedLocal &&
     cachedLocal.mtimeMs === effectiveMtime &&
     Date.now() - cachedLocal.loadedAt < 30_000 &&
-    cachedLocal.data.hostLabel === hostLabel
+    cachedLocal.data.hostLabel === hostLabel &&
+    cachedLocal.data.serverId === selfServerId
   ) {
     return cachedLocal.data;
   }
@@ -161,6 +162,22 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
                   ELSE NULL
                 END AS extra,
                 CASE
+                  WHEN item_type = 'provider_switch' THEN json_extract(row, '$.item.fromModel')
+                  ELSE NULL
+                END AS from_model,
+                CASE
+                  WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.status')
+                  ELSE NULL
+                END AS tool_status,
+                CASE
+                  WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.server')
+                  ELSE NULL
+                END AS mcp_server,
+                CASE
+                  WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.tool')
+                  ELSE NULL
+                END AS mcp_tool,
+                CASE
                   WHEN item_type = 'tool_call' THEN COALESCE(json_extract(row, '$.item.detail.filePath'), json_extract(row, '$.item.detail.path'))
                   ELSE NULL
                 END AS tool_path,
@@ -179,9 +196,22 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
       ts: string | null;
       prov: string | null;
       extra: string | null;
+      from_model: string | null;
+      tool_status: string | null;
+      mcp_server: string | null;
+      mcp_tool: string | null;
       tool_path: string | null;
       tool_cmd: string | null;
     }>;
+
+    // Pre-scan first provider_switch.fromModel per scope so prompts before a model switch
+    // keep their original model rather than inheriting the final configured model.
+    const firstSwitchFromModel = new Map<number, string>();
+    for (const r of rows) {
+      if (r.item_type === "provider_switch" && !firstSwitchFromModel.has(r.scope_id)) {
+        if (r.from_model) firstSwitchFromModel.set(r.scope_id, r.from_model);
+      }
+    }
 
     let currentScopeId: number | null = null;
     let curModel = "";
@@ -232,7 +262,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
         currentScopeId = r.scope_id;
         const sc = scopes.get(currentScopeId);
         const meta = sc ? agents.get(sc.agentId) : undefined;
-        curModel = meta?.model ?? "";
+        curModel = firstSwitchFromModel.get(currentScopeId) ?? meta?.model ?? "";
       }
 
       const sc = scopes.get(r.scope_id);
@@ -246,10 +276,20 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
         curModel = r.extra;
       }
       if (r.item_type === "tool_call") {
-        if (r.extra) tools.push({ tsMs, name: r.extra });
-        const detectedSkills = extractSkillNamesFromToolDetail(r.tool_path, r.tool_cmd);
-        for (const skName of detectedSkills) {
-          skills.push({ tsMs, name: skName, agentKey });
+        if (r.mcp_server && r.mcp_tool) {
+          tools.push({ tsMs, name: `${r.mcp_server}.${r.mcp_tool}`, isMcp: true });
+        } else if (r.extra) {
+          tools.push({ tsMs, name: r.extra });
+        }
+        if (r.tool_status !== "failed") {
+          const detectedSkills = extractSkillNamesFromToolDetail(
+            r.tool_path,
+            r.tool_cmd,
+            r.extra,
+          );
+          for (const skName of detectedSkills) {
+            skills.push({ tsMs, name: skName, agentKey });
+          }
         }
       }
 

@@ -2,13 +2,22 @@ import os from "node:os";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { aggregateWrappedStats } from "./server/aggregator";
 import { readLocalHostData } from "./server/local-store";
-import { fetchAllOnlineRemoteHosts, warmupOnlineRemoteHosts } from "./server/remote-store";
-import { fetchAllRemoteTokenEvents, warmupRemoteTokenEvents } from "./server/remote-token-store";
+import {
+  fetchAllOnlineRemoteHosts,
+  resetRemoteHostLifecycle,
+  stopRemoteHostFetches,
+} from "./server/remote-store";
+import {
+  fetchAllRemoteTokenEvents,
+  resetRemoteTokenLifecycle,
+  stopRemoteTokenScans,
+} from "./server/remote-token-store";
 import { readLocalTokenEvents } from "./server/token-store";
 import { getWrappedStatsRpc, wrappedPrefsSettings } from "./shared/stats";
 
 export default function contribute(server: PluginServerContext) {
-  let stopped = false;
+  resetRemoteHostLifecycle();
+  resetRemoteTokenLifecycle();
 
   server.registerSettings(wrappedPrefsSettings);
   server.handle(getWrappedStatsRpc, async (input, { paseo }) => {
@@ -38,26 +47,37 @@ export default function contribute(server: PluginServerContext) {
     }
 
     const localData = readLocalHostData(selfServerId, selfLabel);
-    const localTokens = readLocalTokenEvents();
+    const localTokens = await readLocalTokenEvents();
     const datasets = [localData];
     const tokenEvents = [...localTokens.events];
     const tokenSourceSet = new Set<string>(localTokens.sources);
+
+    // Local mode stays strictly local (no remote SDK or SSH calls).
+    let totalHostCount = 1;
     let tokenHostCount = 1;
 
     if (input.scope === "all" && onlineRemotes.length > 0) {
-      const [remoteDatasets, remoteTokens] = await Promise.all([
+      const [remoteDatasets, remoteTokensByHost] = await Promise.all([
         fetchAllOnlineRemoteHosts(paseo, onlineRemotes),
         fetchAllRemoteTokenEvents(onlineRemotes),
       ]);
-      datasets.push(...remoteDatasets);
-      for (const ev of remoteTokens.events) tokenEvents.push(ev);
-      for (const src of remoteTokens.sources) tokenSourceSet.add(src);
-      tokenHostCount += remoteTokens.succeededHosts;
-    } else if (!stopped && onlineRemotes.length > 0) {
-      // Silently warm up remote hosts & remote token caches while viewing Local,
-      // so switching to "All Hosts" is instant.
-      warmupOnlineRemoteHosts(paseo, onlineRemotes);
-      warmupRemoteTokenEvents(onlineRemotes);
+
+      const includedRemoteIds = new Set<string>();
+      for (const ds of remoteDatasets) {
+        datasets.push(ds);
+        if (ds.serverId) includedRemoteIds.add(ds.serverId);
+      }
+
+      // Compute coverage strictly over the same target host set so numerator <= denominator always.
+      totalHostCount = 1 + onlineRemotes.length;
+      for (const target of onlineRemotes) {
+        const res = remoteTokensByHost.get(target.serverId);
+        if (res && res.ok) {
+          tokenHostCount += 1;
+          for (const ev of res.events) tokenEvents.push(ev);
+          for (const src of res.sources) tokenSourceSet.add(src);
+        }
+      }
     }
 
     return aggregateWrappedStats({
@@ -65,6 +85,7 @@ export default function contribute(server: PluginServerContext) {
       tokenEvents,
       tokenSources: Array.from(tokenSourceSet),
       tokenHostCount,
+      totalHostCount,
       scope: input.scope,
       range: input.range,
       month: input.month,
@@ -76,6 +97,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   return () => {
-    stopped = true;
+    stopRemoteTokenScans();
+    stopRemoteHostFetches();
   };
 }
