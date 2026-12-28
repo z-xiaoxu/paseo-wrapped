@@ -13,21 +13,24 @@ import { type BentoPalette, getProviderBarColor } from "./theme";
 import { messages } from "./translations";
 
 const PAGE_SIZE = 5;
+const BAR_PAGE_SIZE = 7;
 
 function PaginationBar({
   page,
   totalItems,
+  pageSize = PAGE_SIZE,
   palette,
   itemsUnit,
   onChange,
 }: {
   page: number;
   totalItems: number;
+  pageSize?: number;
   palette: BentoPalette;
   itemsUnit: string;
   onChange: (nextPage: number) => void;
 }) {
-  const totalPages = Math.ceil(totalItems / PAGE_SIZE);
+  const totalPages = Math.ceil(totalItems / pageSize);
   if (totalPages <= 1) return null;
 
   return (
@@ -37,7 +40,7 @@ function PaginationBar({
         alignItems: "center",
         justifyContent: "space-between",
         paddingTop: 10,
-        marginTop: 4,
+        marginTop: "auto",
         borderTopWidth: 1,
         borderTopColor: palette.insightBorder,
       }}
@@ -182,7 +185,8 @@ export function DeepInsightsSection({
   const avgDailyPrompts =
     data.activeDays > 0 ? (data.totalPrompts / data.activeDays).toFixed(1) : "0";
 
-  // Zone 4: 4 Dedicated Independent Lists (paginated at 5 items per page)
+  // Zone 4: 4 Dedicated Independent Lists
+  // Threads use 5/page (2-line cards); compact bar lists use 7/page so paired cards match height.
   const cappedThreads = data.topThreads;
   const visibleThreads = cappedThreads.slice(
     threadsPage * PAGE_SIZE,
@@ -191,20 +195,20 @@ export function DeepInsightsSection({
 
   const cappedProjects = data.topProjects;
   const visibleProjects = cappedProjects.slice(
-    workspacesPage * PAGE_SIZE,
-    (workspacesPage + 1) * PAGE_SIZE,
+    workspacesPage * BAR_PAGE_SIZE,
+    (workspacesPage + 1) * BAR_PAGE_SIZE,
   );
 
   const cappedSkills = data.topSkills;
   const visibleSkills = cappedSkills.slice(
-    skillsPage * PAGE_SIZE,
-    (skillsPage + 1) * PAGE_SIZE,
+    skillsPage * BAR_PAGE_SIZE,
+    (skillsPage + 1) * BAR_PAGE_SIZE,
   );
 
   const cappedTools = data.topTools;
   const visibleTools = cappedTools.slice(
-    toolsPage * PAGE_SIZE,
-    (toolsPage + 1) * PAGE_SIZE,
+    toolsPage * BAR_PAGE_SIZE,
+    (toolsPage + 1) * BAR_PAGE_SIZE,
   );
 
   const maxProj = Math.max(...data.topProjects.map((p) => p.prompts), 1);
@@ -606,7 +610,7 @@ export function DeepInsightsSection({
             visibleModels.length === 0 ? (
               <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
             ) : (
-              <View style={{ gap: 12 }}>
+              <View style={{ flex: 1, gap: 12 }}>
                 {visibleModels.map((row) => {
                   const pct = useTokensForModels ? row.pctTokens : row.pctPrompts;
                   const barColor = getProviderBarColor(row.providerFamily);
@@ -720,7 +724,7 @@ export function DeepInsightsSection({
           ) : visibleAgents.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
           ) : (
-            <View style={{ gap: 12 }}>
+            <View style={{ flex: 1, gap: 12 }}>
               {visibleAgents.map((row) => {
                 const pct = useTokensForModels ? row.pctTokens : row.pctPrompts;
                 const barColor = getProviderBarColor(row.providerFamily);
@@ -971,7 +975,7 @@ export function DeepInsightsSection({
           {visibleThreads.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
           ) : (
-            <View style={{ gap: 4 }}>
+            <View style={{ flex: 1, gap: 4 }}>
               {visibleThreads.map((th, idx) => {
                 const rank = threadsPage * PAGE_SIZE + idx + 1;
                 const showHost = data.scope === "all" && data.includedHostLabels.length > 1;
@@ -1070,7 +1074,7 @@ export function DeepInsightsSection({
           {visibleProjects.length === 0 ? (
             <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
           ) : (
-            <View style={{ gap: 10 }}>
+            <View style={{ flex: 1, gap: 10 }}>
               {visibleProjects.map((proj) => (
                 <View key={proj.name} style={{ gap: 4 }}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
@@ -1103,6 +1107,7 @@ export function DeepInsightsSection({
               <PaginationBar
                 page={workspacesPage}
                 totalItems={cappedProjects.length}
+                pageSize={BAR_PAGE_SIZE}
                 palette={palette}
                 itemsUnit={t("itemsCountUnit")}
                 onChange={setWorkspacesPage}
@@ -1150,7 +1155,7 @@ export function DeepInsightsSection({
               {t("noSkillsHint")}
             </Text>
           ) : (
-            <View style={{ gap: 10 }}>
+            <View style={{ flex: 1, gap: 10 }}>
               {visibleSkills.map((sk) => (
                 <View key={sk.name} style={{ gap: 4 }}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -1195,6 +1200,7 @@ export function DeepInsightsSection({
               <PaginationBar
                 page={skillsPage}
                 totalItems={cappedSkills.length}
+                pageSize={BAR_PAGE_SIZE}
                 palette={palette}
                 itemsUnit={t("itemsCountUnit")}
                 onChange={setSkillsPage}
@@ -1239,7 +1245,7 @@ export function DeepInsightsSection({
               {t("noCustomToolsHint")}
             </Text>
           ) : (
-            <View style={{ gap: 10 }}>
+            <View style={{ flex: 1, gap: 10 }}>
               {visibleTools.map((tl) => {
                 const dotIdx = tl.name.indexOf(".");
                 const ns = dotIdx > 0 ? tl.name.slice(0, dotIdx) : null;
@@ -1295,6 +1301,7 @@ export function DeepInsightsSection({
               <PaginationBar
                 page={toolsPage}
                 totalItems={cappedTools.length}
+                pageSize={BAR_PAGE_SIZE}
                 palette={palette}
                 itemsUnit={t("itemsCountUnit")}
                 onChange={setToolsPage}
