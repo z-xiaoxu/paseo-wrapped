@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 import type { WrappedMetric, WrappedStatsOutput } from "../shared/stats";
-import { type BentoPalette, PROVIDER_ORDER, getProviderColor } from "./theme";
+import { type BentoPalette, getProviderColor, orderProviders } from "./theme";
 
 // Minimal DOM declarations without adding "DOM" to tsconfig.json.
 interface CanvasCtx2D {
@@ -174,8 +174,7 @@ export function exportWrappedPosterPng(
   ctx.fillText(labels.mainModelSub, hx, topY + 188);
 
   // Legend
-  const provMap = data.providers[metric];
-  const activeProvs = PROVIDER_ORDER.filter((p) => (provMap[p] ?? 0) > 0);
+  const activeProvs = orderProviders(data.providers[metric]);
   let lx = hx;
   const ly = topY + 264;
   ctx.font = `600 26px ${fontSans}`;
@@ -198,7 +197,7 @@ export function exportWrappedPosterPng(
   data.buckets.forEach((b, idx) => {
     const cx = chartX + idx * (colW + colGap);
     const counts = b[metric];
-    const entries = PROVIDER_ORDER.filter((p) => (counts[p] ?? 0) > 0);
+    const entries = orderProviders(counts);
     const total = entries.reduce((a, p) => a + (counts[p] ?? 0), 0);
 
     if (total > 0) {
@@ -270,8 +269,8 @@ export function exportWrappedPosterPng(
   ctx.fillText(labels.busiestLabel, rightX + 44, r2y + 168);
 
   // 24h Bars (locked to prompts)
-  const hourly = data.hourly.prompts;
-  const bh = data.busiestHour.prompts;
+  const hourly = data.hourlyPrompts;
+  const bh = data.busiestHour;
   const maxHr = Math.max(...hourly, 0.01);
   const hbW = 540;
   const hbH = rowH - 84;

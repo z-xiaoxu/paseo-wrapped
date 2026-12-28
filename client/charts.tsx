@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { WrappedMetric, WrappedStatsOutput } from "../shared/stats";
-import { type BentoPalette, PROVIDER_ORDER, getProviderColor } from "./theme";
+import { type BentoPalette, getProviderColor, orderProviders } from "./theme";
 
 export function formatTokensCompact(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
@@ -11,9 +11,7 @@ export function formatTokensCompact(n: number): string {
 }
 
 export function formatMetricValue(val: number, metric: WrappedMetric): string {
-  if (metric === "tokens") return formatTokensCompact(val);
-  if (metric === "hours") return `${val}h`;
-  return val.toLocaleString();
+  return metric === "tokens" ? formatTokensCompact(val) : val.toLocaleString();
 }
 
 export function StackedBarChart({
@@ -41,9 +39,10 @@ export function StackedBarChart({
 
   const formatBucketHint = (b: WrappedStatsOutput["buckets"][number]): string => {
     const counts = b[metric];
-    const total = Object.values(counts).reduce((a, v) => a + v, 0);
+    const entries = orderProviders(counts);
+    const total = entries.reduce((a, p) => a + (counts[p] ?? 0), 0);
     if (total <= 0) return `${b.label}: 0`;
-    const parts = PROVIDER_ORDER.filter((p) => (counts[p] ?? 0) > 0).map((p) => {
+    const parts = entries.map((p) => {
       const val = counts[p] ?? 0;
       const pct = Math.round((val / total) * 100);
       return `${p} ${formatMetricValue(val, metric)} (${pct}%)`;
@@ -72,7 +71,7 @@ export function StackedBarChart({
       >
         {buckets.map((bucket) => {
           const counts = bucket[metric];
-          const entries = PROVIDER_ORDER.filter((p) => (counts[p] ?? 0) > 0);
+          const entries = orderProviders(counts);
           const total = entries.reduce((sum, p) => sum + (counts[p] ?? 0), 0);
           const isSelected = selectedKey === bucket.key;
 
@@ -139,14 +138,12 @@ export function StackedBarChart({
 export function HourlyBarChart({
   hourly,
   busiestHour,
-  metric,
   compact,
   palette,
   onSelectHour,
 }: {
   hourly: readonly number[];
   busiestHour: number;
-  metric: WrappedMetric;
   compact: boolean;
   palette: BentoPalette;
   onSelectHour?: (hour: number | null) => void;
@@ -175,7 +172,7 @@ export function HourlyBarChart({
           <Pressable
             key={hour}
             accessibilityRole="button"
-            accessibilityLabel={`${hour}:00 ${formatMetricValue(val, metric)}`}
+            accessibilityLabel={`${hour}:00 ${val.toLocaleString()}`}
             onPress={(e) => {
               e.stopPropagation();
               const next = selectedHour === hour ? null : hour;
@@ -207,19 +204,17 @@ export function HourlyBarChart({
 
 export function ActivityHeatmap({
   cells,
-  metric,
   compact,
   palette,
   onSelectCell,
 }: {
   cells: WrappedStatsOutput["heatmap"];
-  metric: WrappedMetric;
   compact: boolean;
   palette: BentoPalette;
   onSelectCell?: (cell: WrappedStatsOutput["heatmap"][number] | null) => void;
 }) {
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const maxVal = Math.max(...cells.map((c) => c[metric]), 0.01);
+  const maxVal = Math.max(...cells.map((c) => c.prompts), 0.01);
 
   const columns: WrappedStatsOutput["heatmap"][] = [];
   for (let i = 0; i < cells.length; i += 7) {
@@ -259,7 +254,7 @@ export function ActivityHeatmap({
                   width: size,
                   height: size,
                   borderRadius: 3,
-                  backgroundColor: levelColor(cell[metric]),
+                  backgroundColor: levelColor(cell.prompts),
                   borderWidth: isSelected ? 1.5 : 0,
                   borderColor: palette.creamFg,
                 }}

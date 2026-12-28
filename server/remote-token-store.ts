@@ -3,11 +3,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  BUILTIN_TOOL_EXACT,
   type HostRawData,
   type RawPromptEvent,
   type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
+  WRITE_TOOL_NAMES,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
@@ -339,8 +341,8 @@ function readRemotePaseoActivity() {
 
     const SKILL_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
     const DESTRUCTIVE_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
-    const WRITE_TOOLS = new Set(["write_file","edit_file","delete_file","apply_patch","replace_file_content","multi_replace_file_content","write","edit","multiedit"]);
-    const BUILTIN_EXACT = new Set(["shell","bash","terminal","exec","exec_command","run_command","read_file","view_file","edit_file","write_file","delete_file","apply_patch","replace_file_content","multi_replace_file_content","list_dir","glob","grep","grep_search","find_by_name","web_search","search_web","web_fetch","fetch_url","update_steps","manage_task","todo_write","todowrite","todoread","agent_finished","agent_message","request_user_input_async","ask_question","sleep","schedule","heartbeat","sub-agent","subagent","invoke_subagent","send_message","manage_subagents","define_subagent","run_workflow","codemode","cua_repl.js","read","write","edit","multiedit","ls","task"]);
+    const WRITE_TOOLS = new Set(${JSON.stringify(Array.from(WRITE_TOOL_NAMES))});
+    const BUILTIN_EXACT = new Set(${JSON.stringify(Array.from(BUILTIN_TOOL_EXACT))});
     function isBuiltin(name) {
       const t = (name || "").trim().toLowerCase();
       if (!t || BUILTIN_EXACT.has(t)) return true;

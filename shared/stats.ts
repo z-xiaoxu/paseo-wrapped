@@ -7,7 +7,7 @@ export type WrappedScope = z.infer<typeof WrappedScopeSchema>;
 export const WrappedRangeSchema = z.enum(["7d", "30d", "all", "month"]);
 export type WrappedRange = z.infer<typeof WrappedRangeSchema>;
 
-export const WrappedMetricSchema = z.enum(["tokens", "prompts", "hours"]);
+export const WrappedMetricSchema = z.enum(["tokens", "prompts"]);
 export type WrappedMetric = z.infer<typeof WrappedMetricSchema>;
 
 export const TokenTrendGranularitySchema = z.enum(["day", "week", "month", "year"]);
@@ -31,22 +31,19 @@ export const BucketEntrySchema = z.object({
   label: z.string(),
   tokens: z.record(z.string(), z.number()),
   prompts: z.record(z.string(), z.number()),
-  hours: z.record(z.string(), z.number()),
 });
 
 export const HeatmapCellSchema = z.object({
   date: z.string(),
   tokens: z.number(),
   prompts: z.number(),
-  hours: z.number(),
 });
 
-export const DailyTrendEntrySchema = z.object({
+export const TrendEntrySchema = z.object({
   date: z.string(),
   label: z.string(),
   tokens: z.number(),
   prompts: z.number(),
-  hours: z.number(),
 });
 
 export const TokenSummarySchema = z.object({
@@ -75,7 +72,6 @@ export const ModelRankEntrySchema = z.object({
   days: z.number(),
   pctTokens: z.number(),
   pctPrompts: z.number(),
-  pctHours: z.number(),
 });
 
 export const AgentRankEntrySchema = z.object({
@@ -89,7 +85,6 @@ export const AgentRankEntrySchema = z.object({
   days: z.number(),
   pctTokens: z.number(),
   pctPrompts: z.number(),
-  pctHours: z.number(),
 });
 
 export const TopThreadEntrySchema = z.object({
@@ -129,12 +124,10 @@ export const WrappedStatsOutputSchema = z.object({
   mainModel: z.object({
     tokens: MainModelMetricSchema,
     prompts: MainModelMetricSchema,
-    hours: MainModelMetricSchema,
   }),
   providers: z.object({
     tokens: z.record(z.string(), z.number()),
     prompts: z.record(z.string(), z.number()),
-    hours: z.record(z.string(), z.number()),
   }),
   buckets: z.array(BucketEntrySchema),
   peakConcurrent: z.object({
@@ -145,16 +138,9 @@ export const WrappedStatsOutputSchema = z.object({
     hours: z.number(),
     date: z.string().nullable(),
   }),
-  busiestHour: z.object({
-    tokens: z.number(),
-    prompts: z.number(),
-    hours: z.number(),
-  }),
-  hourly: z.object({
-    tokens: z.array(z.number()),
-    prompts: z.array(z.number()),
-    hours: z.array(z.number()),
-  }),
+  busiestHour: z.number(),
+  hourlyPrompts: z.array(z.number()),
+  weekdayPrompts: z.array(z.number()),
   totalPrompts: z.number(),
   totalHours: z.number(),
   totalAgents: z.number(),
@@ -175,15 +161,10 @@ export const WrappedStatsOutputSchema = z.object({
   heatmap: z.array(HeatmapCellSchema),
   tokens: TokenSummarySchema,
   tokenTrends: z.object({
-    day: z.array(DailyTrendEntrySchema),
-    week: z.array(DailyTrendEntrySchema),
-    month: z.array(DailyTrendEntrySchema),
-    year: z.array(DailyTrendEntrySchema),
-  }),
-  weekdays: z.object({
-    tokens: z.array(z.number()),
-    prompts: z.array(z.number()),
-    hours: z.array(z.number()),
+    day: z.array(TrendEntrySchema),
+    week: z.array(TrendEntrySchema),
+    month: z.array(TrendEntrySchema),
+    year: z.array(TrendEntrySchema),
   }),
   modelsRank: z.array(ModelRankEntrySchema),
   agentsRank: z.array(AgentRankEntrySchema),

@@ -23,7 +23,7 @@ import {
 } from "./charts";
 import { type DrilldownKind, DrilldownModal, formatHourLabel } from "./drilldown";
 import { DeepInsightsSection } from "./insights";
-import { PROVIDER_ORDER, getProviderColor, resolvePalette } from "./theme";
+import { getProviderColor, orderProviders, resolvePalette } from "./theme";
 import { messages } from "./translations";
 import { exportWrappedPosterPng } from "./web";
 
@@ -37,7 +37,7 @@ const DEFAULT_PREFS: WrappedPrefs = {
 };
 
 const sessionPrefsByHost = new Map<string, WrappedPrefs>();
-const pendingSaveByHost = new Map<string, WrappedPrefs>();
+const pendingSaveByHost = new Map<string, { prefs: WrappedPrefs; retried: boolean }>();
 
 function PillButton({
   label,
@@ -100,7 +100,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     if (settings.status !== "ready") return;
     if (hydratedHostRef.current !== host.id) {
       hydratedHostRef.current = host.id;
-      const pending = pendingSaveByHost.get(host.id);
+      const pending = pendingSaveByHost.get(host.id)?.prefs;
       const merged: WrappedPrefs = pending ?? { ...DEFAULT_PREFS, ...settings.values };
       sessionPrefsByHost.set(host.id, merged);
       setPrefs(merged);
@@ -111,13 +111,12 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   // and prevent pending writes from leaking across hosts.
   useEffect(() => {
     if (settings.status !== "ready" || settings.saving) return;
-    const toSave = pendingSaveByHost.get(host.id);
-    if (!toSave) return;
+    const queued = pendingSaveByHost.get(host.id);
+    if (!queued) return;
     pendingSaveByHost.delete(host.id);
-    void settings.save(toSave, settings.revision).then((ok) => {
-      if (!ok && !pendingSaveByHost.has(host.id)) {
-        // Retry once on revision conflict once the latest revision arrives
-        pendingSaveByHost.set(host.id, toSave);
+    void settings.save(queued.prefs, settings.revision).then((ok) => {
+      if (!ok && !queued.retried && !pendingSaveByHost.has(host.id)) {
+        pendingSaveByHost.set(host.id, { prefs: queued.prefs, retried: true });
       }
     });
   }, [host.id, settings, saveTick]);
@@ -127,7 +126,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
       const current = sessionPrefsByHost.get(host.id) ?? DEFAULT_PREFS;
       const next: WrappedPrefs = { ...current, ...patch };
       sessionPrefsByHost.set(host.id, next);
-      pendingSaveByHost.set(host.id, next);
+      pendingSaveByHost.set(host.id, { prefs: next, retried: false });
       hydratedHostRef.current = host.id;
       setPrefs(next);
       setSaveTick((n) => n + 1);
@@ -216,7 +215,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   const handleExport = () => {
     if (!data) return;
     const mm = data.mainModel[heroMetric];
-    const bh = data.busiestHour.prompts;
+    const bh = data.busiestHour;
     const scopeBadge =
       data.scope === "all" && data.includedHostLabels.length > 1
         ? `${t("scopeAll")} (${data.includedHostLabels.length})`
@@ -301,13 +300,12 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
   const mainModel = data.mainModel[heroMetric];
   const mainModelSub = formatMainSub(mainModel, heroMetric);
-  const provCounts = data.providers[heroMetric];
-  const activeProviders = PROVIDER_ORDER.filter((p) => (provCounts[p] ?? 0) > 0);
+  const activeProviders = orderProviders(data.providers[heroMetric]);
   const peakHoursDisplay =
     data.peakDayHours.hours >= 10
       ? String(Math.round(data.peakDayHours.hours))
       : String(data.peakDayHours.hours);
-  const busiestHour = data.busiestHour.prompts;
+  const busiestHour = data.busiestHour;
   const selectedCellHint = selectedCellDate
     ? data.heatmap.find((c) => c.date === selectedCellDate) ?? null
     : null;
@@ -476,15 +474,14 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             <Text style={{ color: palette.limeMuted, fontSize: labelSize, fontWeight: "500", marginTop: 4 }}>
               {selectedHourHint !== null
                 ? `${String(selectedHourHint).padStart(2, "0")}:00 · ${
-                    data.hourly.prompts[selectedHourHint] ?? 0
+                    data.hourlyPrompts[selectedHourHint] ?? 0
                   } ${t("promptsUnitShort")}`
                 : t("busiestLabel")}
             </Text>
           </View>
           <HourlyBarChart
-            hourly={data.hourly.prompts}
+            hourly={data.hourlyPrompts}
             busiestHour={busiestHour}
-            metric="prompts"
             compact={compact}
             palette={palette}
             onSelectHour={setSelectedHourHint}
@@ -590,7 +587,6 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <ActivityHeatmap
             cells={data.heatmap}
-            metric="prompts"
             compact={compact}
             palette={palette}
             onSelectCell={(cell) => setSelectedCellDate(cell ? cell.date : null)}

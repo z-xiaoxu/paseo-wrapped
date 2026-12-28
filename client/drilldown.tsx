@@ -180,7 +180,7 @@ export function DrilldownModal({
     }
 
     if (kind === "busiest") {
-      const bh = data.busiestHour.prompts;
+      const bh = data.busiestHour;
       return (
         <View>
           <KvRow
@@ -190,7 +190,7 @@ export function DrilldownModal({
           />
           <KvRow
             label={t("kvPeakHourVal")}
-            value={`${(data.hourly.prompts[bh] ?? 0).toLocaleString()} ${t("promptsUnitShort")}`}
+            value={`${(data.hourlyPrompts[bh] ?? 0).toLocaleString()} ${t("promptsUnitShort")}`}
             theme={theme}
             last
           />

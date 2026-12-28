@@ -46,7 +46,7 @@ export interface HostRawData {
 
 const SKILL_PATH_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
 const DESTRUCTIVE_CMD_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
-const WRITE_TOOL_NAMES = new Set([
+export const WRITE_TOOL_NAMES = new Set([
   "write_file",
   "edit_file",
   "delete_file",
@@ -84,7 +84,7 @@ export function extractSkillNamesFromToolDetail(
   return Array.from(found);
 }
 
-const BUILTIN_TOOL_EXACT = new Set([
+export const BUILTIN_TOOL_EXACT = new Set([
   "shell",
   "bash",
   "terminal",
@@ -418,16 +418,10 @@ export function aggregateWrappedStats(input: {
   };
 
   const provPrompts = new Map<string, number>();
-  const provHours = new Map<string, number>();
   const provTokens = new Map<string, number>();
 
   const hourlyPrompts = new Array<number>(24).fill(0);
-  const hourlyHours = new Array<number>(24).fill(0);
-  const hourlyTokens = new Array<number>(24).fill(0);
-
   const weekdayPrompts = new Array<number>(7).fill(0);
-  const weekdayHours = new Array<number>(7).fill(0);
-  const weekdayTokens = new Array<number>(7).fill(0);
 
   const dayPrompts = new Map<string, number>();
   const dayTokens = new Map<string, number>();
@@ -435,7 +429,6 @@ export function aggregateWrappedStats(input: {
   const toolCalls = new Map<string, number>();
 
   const bucketsPrompts = new Map<string, Map<string, number>>();
-  const bucketsHours = new Map<string, Map<string, number>>();
   const bucketsTokens = new Map<string, Map<string, number>>();
 
   const threadCounts = new Map<
@@ -533,8 +526,6 @@ export function aggregateWrappedStats(input: {
 
     const sd = toShiftedDate(tk.tsMs, tz);
     const dayKey = formatDayKey(sd);
-    const hour = sd.getUTCHours();
-    const dow = (sd.getUTCDay() + 6) % 7;
 
     const ma = getModelAcc(tk.agentLabel, tk.model, tk.providerFamily);
     ma.uncached += tk.inputUncached;
@@ -549,8 +540,6 @@ export function aggregateWrappedStats(input: {
     aa.days.add(dayKey);
 
     provTokens.set(tk.providerFamily, (provTokens.get(tk.providerFamily) ?? 0) + total);
-    hourlyTokens[hour] += total;
-    weekdayTokens[dow] += total;
     dayTokens.set(dayKey, (dayTokens.get(dayKey) ?? 0) + total);
 
     const bKey = useDailyBuckets ? dayKey : weekMondayKey(sd);
@@ -571,26 +560,11 @@ export function aggregateWrappedStats(input: {
     else if (rawDur > 7_200_000) endMs = t.startMs + 7_200_000;
 
     const hrs = (endMs - t.startMs) / 3_600_000;
-    const sd = toShiftedDate(t.startMs, tz);
-    const dayKey = formatDayKey(sd);
-    const dow = (sd.getUTCDay() + 6) % 7;
 
     const ma = getModelAcc(t.agentLabel, t.model, t.providerFamily);
     ma.hours += hrs;
     const aa = getAgentAcc(t.agentLabel, t.providerFamily);
     aa.hours += hrs;
-
-    provHours.set(t.providerFamily, (provHours.get(t.providerFamily) ?? 0) + hrs);
-    hourlyHours[sd.getUTCHours()] += hrs;
-    weekdayHours[dow] += hrs;
-
-    const bKey = useDailyBuckets ? dayKey : weekMondayKey(sd);
-    let bh = bucketsHours.get(bKey);
-    if (!bh) {
-      bh = new Map();
-      bucketsHours.set(bKey, bh);
-    }
-    bh.set(t.providerFamily, (bh.get(t.providerFamily) ?? 0) + hrs);
 
     let list = byAgentIntervals.get(t.agentKey);
     if (!list) {
@@ -673,26 +647,22 @@ export function aggregateWrappedStats(input: {
 
   // Buckets
   const allBucketKeys = Array.from(
-    new Set([...bucketsPrompts.keys(), ...bucketsHours.keys(), ...bucketsTokens.keys()]),
+    new Set([...bucketsPrompts.keys(), ...bucketsTokens.keys()]),
   ).sort();
 
   const buckets = allBucketKeys.slice(-9).map((key) => {
     const pObj: Record<string, number> = {};
-    const hObj: Record<string, number> = {};
     const tObj: Record<string, number> = {};
     const pm = bucketsPrompts.get(key);
-    const hm = bucketsHours.get(key);
     const tm = bucketsTokens.get(key);
     if (pm) for (const [k, v] of pm.entries()) pObj[k] = v;
-    if (hm) for (const [k, v] of hm.entries()) hObj[k] = Math.round(v * 100) / 100;
     if (tm) for (const [k, v] of tm.entries()) tObj[k] = v;
-    return { key, label: formatShortDate(key), tokens: tObj, prompts: pObj, hours: hObj };
+    return { key, label: formatShortDate(key), tokens: tObj, prompts: pObj };
   });
 
   // Model + Agent Rankings
   const totalPrompts = prompts.length;
   const totalTokens = totUncached + totCacheRead + totOutput;
-  const totalModelHours = Array.from(modelMap.values()).reduce((a, m) => a + m.hours, 0);
 
   const allModelsRank = Array.from(modelMap.values())
     .map((m) => {
@@ -712,7 +682,6 @@ export function aggregateWrappedStats(input: {
         days: m.days.size,
         pctTokens: totalTokens > 0 ? Math.round((mTokens * 1000) / totalTokens) / 10 : 0,
         pctPrompts: totalPrompts > 0 ? Math.round((m.prompts * 1000) / totalPrompts) / 10 : 0,
-        pctHours: totalModelHours > 0 ? Math.round((m.hours * 1000) / totalModelHours) / 10 : 0,
       };
     })
     .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours);
@@ -735,7 +704,6 @@ export function aggregateWrappedStats(input: {
         days: a.days.size,
         pctTokens: totalTokens > 0 ? Math.round((aTokens * 1000) / totalTokens) / 10 : 0,
         pctPrompts: totalPrompts > 0 ? Math.round((a.prompts * 1000) / totalPrompts) / 10 : 0,
-        pctHours: totalModelHours > 0 ? Math.round((a.hours * 1000) / totalModelHours) / 10 : 0,
       };
     })
     .sort((a, b) => b.tokens - a.tokens || b.prompts - a.prompts || b.hours - a.hours);
@@ -797,14 +765,10 @@ export function aggregateWrappedStats(input: {
         hostLabel: null,
       };
 
-  // Busiest hours
-  let busiestHourTokens = 0;
-  let busiestHourPrompts = 0;
-  let busiestHourHours = 0;
+  // Busiest hour (prompts)
+  let busiestHour = 0;
   for (let h = 1; h < 24; h++) {
-    if (hourlyTokens[h] > hourlyTokens[busiestHourTokens]) busiestHourTokens = h;
-    if (hourlyPrompts[h] > hourlyPrompts[busiestHourPrompts]) busiestHourPrompts = h;
-    if (hourlyHours[h] > hourlyHours[busiestHourHours]) busiestHourHours = h;
+    if (hourlyPrompts[h] > hourlyPrompts[busiestHour]) busiestHour = h;
   }
 
   // Anchor date for heatmap & 14-day daily trend
@@ -820,25 +784,18 @@ export function aggregateWrappedStats(input: {
   const endDow = (endDayUtc.getUTCDay() + 6) % 7;
   const startDayUtc = new Date(endDayUtc.getTime() - (endDow + 11 * 7) * 86_400_000);
 
-  const heatmap: Array<{ date: string; tokens: number; prompts: number; hours: number }> = [];
+  const heatmap: Array<{ date: string; tokens: number; prompts: number }> = [];
   for (let ms = startDayUtc.getTime(); ms <= endDayUtc.getTime(); ms += 86_400_000) {
     const dk = formatDayKey(new Date(ms));
     heatmap.push({
       date: dk,
       tokens: dayTokens.get(dk) ?? 0,
       prompts: dayPrompts.get(dk) ?? 0,
-      hours: Math.round(((dailySecs.get(dk) ?? 0) / 3600) * 100) / 100,
     });
   }
 
   const trendDays = input.range === "7d" ? 7 : 14;
-  const dailyTrend: Array<{
-    date: string;
-    label: string;
-    tokens: number;
-    prompts: number;
-    hours: number;
-  }> = [];
+  const dailyTrend: Array<{ date: string; label: string; tokens: number; prompts: number }> = [];
   for (let i = trendDays - 1; i >= 0; i -= 1) {
     const dk = formatDayKey(new Date(endDayUtc.getTime() - i * 86_400_000));
     dailyTrend.push({
@@ -846,7 +803,6 @@ export function aggregateWrappedStats(input: {
       label: formatShortSlash(dk),
       tokens: dayTokens.get(dk) ?? 0,
       prompts: dayPrompts.get(dk) ?? 0,
-      hours: Math.round(((dailySecs.get(dk) ?? 0) / 3600) * 100) / 100,
     });
   }
 
@@ -889,10 +845,8 @@ export function aggregateWrappedStats(input: {
       label: formatShortSlash(wk),
       tokens: allWeekTokens.get(wk) ?? 0,
       prompts: allWeekPrompts.get(wk) ?? 0,
-      hours: 0,
     });
   }
-  // Trim leading all-zero weeks while keeping at least 6 weeks
   while (weekTrend.length > 6 && weekTrend[0].tokens === 0 && weekTrend[0].prompts === 0) {
     weekTrend.shift();
   }
@@ -909,7 +863,6 @@ export function aggregateWrappedStats(input: {
       label: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`.slice(2),
       tokens: allMonthTokens.get(mk) ?? 0,
       prompts: allMonthPrompts.get(mk) ?? 0,
-      hours: 0,
     });
   }
   while (monthTrend.length > 6 && monthTrend[0].tokens === 0 && monthTrend[0].prompts === 0) {
@@ -925,12 +878,11 @@ export function aggregateWrappedStats(input: {
     label: yk,
     tokens: allYearTokens.get(yk) ?? 0,
     prompts: allYearPrompts.get(yk) ?? 0,
-    hours: 0,
   }));
 
-  const mapToObj = (m: Map<string, number>, round2 = false) => {
+  const mapToObj = (m: Map<string, number>) => {
     const out: Record<string, number> = {};
-    for (const [k, v] of m.entries()) out[k] = round2 ? Math.round(v * 100) / 100 : v;
+    for (const [k, v] of m.entries()) out[k] = v;
     return out;
   };
 
@@ -949,12 +901,10 @@ export function aggregateWrappedStats(input: {
     mainModel: {
       tokens: pickMain((m) => m.tokens),
       prompts: pickMain((m) => m.prompts),
-      hours: pickMain((m) => m.hours),
     },
     providers: {
       tokens: mapToObj(provTokens),
       prompts: mapToObj(provPrompts),
-      hours: mapToObj(provHours, true),
     },
     buckets,
     peakConcurrent: {
@@ -965,16 +915,9 @@ export function aggregateWrappedStats(input: {
       hours: Math.round((peakDaySec / 3600) * 10) / 10,
       date: peakDayDate,
     },
-    busiestHour: {
-      tokens: busiestHourTokens,
-      prompts: busiestHourPrompts,
-      hours: busiestHourHours,
-    },
-    hourly: {
-      tokens: hourlyTokens,
-      prompts: hourlyPrompts,
-      hours: hourlyHours.map((v) => Math.round(v * 100) / 100),
-    },
+    busiestHour,
+    hourlyPrompts,
+    weekdayPrompts,
     totalPrompts,
     totalHours: Math.round((totalMergedSecs / 3600) * 10) / 10,
     totalAgents: threadCounts.size,
@@ -1002,11 +945,6 @@ export function aggregateWrappedStats(input: {
       week: weekTrend,
       month: monthTrend,
       year: yearTrend,
-    },
-    weekdays: {
-      tokens: weekdayTokens,
-      prompts: weekdayPrompts,
-      hours: weekdayHours.map((v) => Math.round(v * 100) / 100),
     },
     modelsRank,
     agentsRank,

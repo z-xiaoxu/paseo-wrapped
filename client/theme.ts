@@ -32,6 +32,18 @@ export function getProviderBarColor(provider: string): string {
   return PROVIDER_BAR_COLORS[provider] ?? "#8B5CF6";
 }
 
+export function orderProviders(counts: Record<string, number>): string[] {
+  const known = new Set<string>(PROVIDER_ORDER);
+  const out: string[] = [];
+  for (const p of PROVIDER_ORDER) {
+    if ((counts[p] ?? 0) > 0) out.push(p);
+  }
+  const extra = Object.keys(counts)
+    .filter((k) => !known.has(k) && (counts[k] ?? 0) > 0)
+    .sort();
+  return [...out, ...extra];
+}
+
 export interface BentoPalette {
   canvasBg: string;
   headerFg: string;
