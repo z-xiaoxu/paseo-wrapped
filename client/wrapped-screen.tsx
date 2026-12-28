@@ -34,11 +34,6 @@ const DEFAULT_PREFS: WrappedPrefs = {
   selectedMonth: null,
   breakdownMode: "model_agent",
   tokenTrendGranularity: "day",
-  modelsTopLimit: 5,
-  threadsTopLimit: 5,
-  workspacesTopLimit: 5,
-  skillsTopLimit: 5,
-  toolsTopLimit: 5,
 };
 
 const sessionPrefsByHost = new Map<string, WrappedPrefs>();
@@ -146,11 +141,6 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     range,
     breakdownMode,
     tokenTrendGranularity,
-    modelsTopLimit,
-    threadsTopLimit,
-    workspacesTopLimit,
-    skillsTopLimit,
-    toolsTopLimit,
   } = prefs;
   const selectedMonth = prefs.selectedMonth ?? undefined;
 
@@ -852,16 +842,6 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           onBreakdownModeChange={(mode) => updatePrefs({ breakdownMode: mode })}
           tokenTrendGranularity={tokenTrendGranularity}
           onTokenTrendGranularityChange={(g) => updatePrefs({ tokenTrendGranularity: g })}
-          modelsTopLimit={modelsTopLimit}
-          onModelsTopLimitChange={(limit) => updatePrefs({ modelsTopLimit: limit })}
-          threadsTopLimit={threadsTopLimit}
-          onThreadsTopLimitChange={(limit) => updatePrefs({ threadsTopLimit: limit })}
-          workspacesTopLimit={workspacesTopLimit}
-          onWorkspacesTopLimitChange={(limit) => updatePrefs({ workspacesTopLimit: limit })}
-          skillsTopLimit={skillsTopLimit}
-          onSkillsTopLimitChange={(limit) => updatePrefs({ skillsTopLimit: limit })}
-          toolsTopLimit={toolsTopLimit}
-          onToolsTopLimitChange={(limit) => updatePrefs({ toolsTopLimit: limit })}
           onOpenAgent={openAgentHandler}
         />
 

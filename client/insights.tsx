@@ -5,7 +5,6 @@ import { Pressable, Text, View } from "react-native";
 import type {
   BreakdownMode,
   TokenTrendGranularity,
-  TopLimit,
   WrappedMetric,
   WrappedStatsOutput,
 } from "../shared/stats";
@@ -13,100 +12,7 @@ import { formatTokensCompact } from "./charts";
 import { type BentoPalette, getProviderBarColor } from "./theme";
 import { messages } from "./translations";
 
-const TOP_LIMIT_OPTIONS: readonly TopLimit[] = [5, 10, 20, 50, 100];
-const PAGE_SIZE = 10;
-
-function getEffectiveTopOptions(totalCount: number): TopLimit[] {
-  if (totalCount <= 5) return [];
-  const opts: TopLimit[] = [];
-  for (const n of TOP_LIMIT_OPTIONS) {
-    opts.push(n);
-    if (n >= totalCount) break;
-  }
-  return opts;
-}
-
-function formatListCountMeta(
-  shownCount: number,
-  totalCount: number,
-  showingPrefix: string,
-  totalPrefix: string,
-  unit: string,
-): string {
-  if (totalCount === 0) return `${totalPrefix} 0 ${unit}`;
-  if (shownCount >= totalCount) return `${totalPrefix} ${totalCount} ${unit}`;
-  return `${showingPrefix} ${shownCount} / ${totalPrefix} ${totalCount} ${unit}`;
-}
-
-function TopLimitPills({
-  value,
-  totalCount,
-  label,
-  palette,
-  onChange,
-}: {
-  value: TopLimit;
-  totalCount: number;
-  label: string;
-  palette: BentoPalette;
-  onChange: (limit: TopLimit) => void;
-}) {
-  const options = getEffectiveTopOptions(totalCount);
-  if (options.length === 0) return null;
-  const effectiveActive = options.includes(value) ? value : options[options.length - 1];
-
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        padding: 2,
-        paddingLeft: 7,
-        borderRadius: 7,
-        backgroundColor: palette.pillGroupBg,
-        gap: 2,
-      }}
-    >
-      <Text
-        style={{
-          color: palette.pillInactiveFg,
-          fontSize: 10.5,
-          fontWeight: "600",
-          marginRight: 3,
-        }}
-      >
-        {label}
-      </Text>
-      {options.map((n) => {
-        const active = effectiveActive === n;
-        return (
-          <Pressable
-            key={n}
-            accessibilityRole="button"
-            accessibilityLabel={`${label} ${n}`}
-            onPress={() => onChange(n)}
-            style={{
-              paddingHorizontal: 6,
-              paddingVertical: 3,
-              borderRadius: 5,
-              backgroundColor: active ? palette.pillActiveBg : "transparent",
-            }}
-          >
-            <Text
-              style={{
-                color: active ? palette.pillActiveFg : palette.pillInactiveFg,
-                fontSize: 10.5,
-                fontWeight: "600",
-              }}
-            >
-              {String(n)}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
+const PAGE_SIZE = 5;
 
 function PaginationBar({
   page,
@@ -182,16 +88,6 @@ export function DeepInsightsSection({
   onBreakdownModeChange,
   tokenTrendGranularity,
   onTokenTrendGranularityChange,
-  modelsTopLimit,
-  onModelsTopLimitChange,
-  threadsTopLimit,
-  onThreadsTopLimitChange,
-  workspacesTopLimit,
-  onWorkspacesTopLimitChange,
-  skillsTopLimit,
-  onSkillsTopLimitChange,
-  toolsTopLimit,
-  onToolsTopLimitChange,
   onOpenAgent,
 }: {
   data: WrappedStatsOutput;
@@ -202,16 +98,6 @@ export function DeepInsightsSection({
   onBreakdownModeChange: (mode: BreakdownMode) => void;
   tokenTrendGranularity: TokenTrendGranularity;
   onTokenTrendGranularityChange: (g: TokenTrendGranularity) => void;
-  modelsTopLimit: TopLimit;
-  onModelsTopLimitChange: (limit: TopLimit) => void;
-  threadsTopLimit: TopLimit;
-  onThreadsTopLimitChange: (limit: TopLimit) => void;
-  workspacesTopLimit: TopLimit;
-  onWorkspacesTopLimitChange: (limit: TopLimit) => void;
-  skillsTopLimit: TopLimit;
-  onSkillsTopLimitChange: (limit: TopLimit) => void;
-  toolsTopLimit: TopLimit;
-  onToolsTopLimitChange: (limit: TopLimit) => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
 }) {
   const { t } = useTranslation(messages);
@@ -232,11 +118,7 @@ export function DeepInsightsSection({
     setToolsPage(0);
   }, [data.hostLabel, data.scope, data.activeMonth, data.totalPrompts]);
 
-  useEffect(() => { setModelsPage(0); }, [breakdownMode, modelsTopLimit]);
-  useEffect(() => { setThreadsPage(0); }, [threadsTopLimit]);
-  useEffect(() => { setWorkspacesPage(0); }, [workspacesTopLimit]);
-  useEffect(() => { setSkillsPage(0); }, [skillsTopLimit]);
-  useEffect(() => { setToolsPage(0); }, [toolsTopLimit]);
+  useEffect(() => { setModelsPage(0); }, [breakdownMode]);
   useEffect(() => { setSelectedTrendDate(null); }, [tokenTrendGranularity]);
 
   const radius = compact ? 16 : 20;
@@ -271,21 +153,17 @@ export function DeepInsightsSection({
 
   // Zone 3: Models & Agents + Usage Habits (locked to prompts)
   const useTokensForModels = heroMetric === "tokens";
-  const sortedModels = [...data.modelsRank]
-    .sort((a, b) =>
-      useTokensForModels
-        ? b.tokens - a.tokens || b.prompts - a.prompts
-        : b.prompts - a.prompts || b.tokens - a.tokens,
-    )
-    .slice(0, modelsTopLimit);
+  const sortedModels = [...data.modelsRank].sort((a, b) =>
+    useTokensForModels
+      ? b.tokens - a.tokens || b.prompts - a.prompts
+      : b.prompts - a.prompts || b.tokens - a.tokens,
+  );
 
-  const sortedAgents = [...data.agentsRank]
-    .sort((a, b) =>
-      useTokensForModels
-        ? b.tokens - a.tokens || b.prompts - a.prompts
-        : b.prompts - a.prompts || b.tokens - a.tokens,
-    )
-    .slice(0, modelsTopLimit);
+  const sortedAgents = [...data.agentsRank].sort((a, b) =>
+    useTokensForModels
+      ? b.tokens - a.tokens || b.prompts - a.prompts
+      : b.prompts - a.prompts || b.tokens - a.tokens,
+  );
 
   const visibleModels = sortedModels.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
   const visibleAgents = sortedAgents.slice(modelsPage * PAGE_SIZE, (modelsPage + 1) * PAGE_SIZE);
@@ -304,26 +182,26 @@ export function DeepInsightsSection({
   const avgDailyPrompts =
     data.activeDays > 0 ? (data.totalPrompts / data.activeDays).toFixed(1) : "0";
 
-  // Zone 4: 4 Dedicated Independent Lists
-  const cappedThreads = data.topThreads.slice(0, threadsTopLimit);
+  // Zone 4: 4 Dedicated Independent Lists (paginated at 5 items per page)
+  const cappedThreads = data.topThreads;
   const visibleThreads = cappedThreads.slice(
     threadsPage * PAGE_SIZE,
     (threadsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedProjects = data.topProjects.slice(0, workspacesTopLimit);
+  const cappedProjects = data.topProjects;
   const visibleProjects = cappedProjects.slice(
     workspacesPage * PAGE_SIZE,
     (workspacesPage + 1) * PAGE_SIZE,
   );
 
-  const cappedSkills = data.topSkills.slice(0, skillsTopLimit);
+  const cappedSkills = data.topSkills;
   const visibleSkills = cappedSkills.slice(
     skillsPage * PAGE_SIZE,
     (skillsPage + 1) * PAGE_SIZE,
   );
 
-  const cappedTools = data.topTools.slice(0, toolsTopLimit);
+  const cappedTools = data.topTools;
   const visibleTools = cappedTools.slice(
     toolsPage * PAGE_SIZE,
     (toolsPage + 1) * PAGE_SIZE,
@@ -678,26 +556,13 @@ export function DeepInsightsSection({
                 {t("modelsAgentsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {formatListCountMeta(
-                  breakdownMode === "model_agent" ? sortedModels.length : sortedAgents.length,
-                  breakdownMode === "model_agent" ? data.modelsRank.length : data.agentsRank.length,
-                  t("showingTopPrefix"),
-                  t("totalOnlyPrefix"),
-                  t("itemsCountUnit"),
-                )}
+                {`${t("totalOnlyPrefix")} ${
+                  breakdownMode === "model_agent" ? data.modelsRank.length : data.agentsRank.length
+                } ${t("itemsCountUnit")}`}
               </Text>
             </View>
 
             <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-              <TopLimitPills
-                value={modelsTopLimit}
-                totalCount={
-                  breakdownMode === "model_agent" ? data.modelsRank.length : data.agentsRank.length
-                }
-                label={t("topLimitLabel")}
-                palette={palette}
-                onChange={onModelsTopLimitChange}
-              />
               <View
                 style={{
                   flexDirection: "row",
@@ -1098,22 +963,9 @@ export function DeepInsightsSection({
                 {t("topThreadsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${t("topThreadsSub")} · ${formatListCountMeta(
-                  cappedThreads.length,
-                  data.topThreads.length,
-                  t("showingTopPrefix"),
-                  t("totalOnlyPrefix"),
-                  t("itemsCountUnit"),
-                )}`}
+                {`${t("topThreadsSub")} · ${t("totalOnlyPrefix")} ${data.topThreads.length} ${t("itemsCountUnit")}`}
               </Text>
             </View>
-            <TopLimitPills
-              value={threadsTopLimit}
-              totalCount={data.topThreads.length}
-              label={t("topLimitLabel")}
-              palette={palette}
-              onChange={onThreadsTopLimitChange}
-            />
           </View>
 
           {visibleThreads.length === 0 ? (
@@ -1210,22 +1062,9 @@ export function DeepInsightsSection({
                 {t("workspacesCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {formatListCountMeta(
-                  cappedProjects.length,
-                  data.topProjects.length,
-                  t("showingTopPrefix"),
-                  t("totalOnlyPrefix"),
-                  t("workspacesCountUnit"),
-                )}
+                {`${t("totalOnlyPrefix")} ${data.topProjects.length} ${t("workspacesCountUnit")}`}
               </Text>
             </View>
-            <TopLimitPills
-              value={workspacesTopLimit}
-              totalCount={data.topProjects.length}
-              label={t("topLimitLabel")}
-              palette={palette}
-              onChange={onWorkspacesTopLimitChange}
-            />
           </View>
 
           {visibleProjects.length === 0 ? (
@@ -1301,22 +1140,9 @@ export function DeepInsightsSection({
                 {t("skillsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")} · ${formatListCountMeta(
-                  cappedSkills.length,
-                  data.topSkills.length,
-                  t("showingTopPrefix"),
-                  t("totalOnlyPrefix"),
-                  t("itemsCountUnit"),
-                )}`}
+                {`${data.totalSkillCalls.toLocaleString()} ${t("skillsCountUnit")} · ${t("totalOnlyPrefix")} ${data.topSkills.length} ${t("itemsCountUnit")}`}
               </Text>
             </View>
-            <TopLimitPills
-              value={skillsTopLimit}
-              totalCount={data.topSkills.length}
-              label={t("topLimitLabel")}
-              palette={palette}
-              onChange={onSkillsTopLimitChange}
-            />
           </View>
 
           {visibleSkills.length === 0 ? (
@@ -1403,22 +1229,9 @@ export function DeepInsightsSection({
                 {t("toolsCard")}
               </Text>
               <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-                {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")} · ${formatListCountMeta(
-                  cappedTools.length,
-                  data.topTools.length,
-                  t("showingTopPrefix"),
-                  t("totalOnlyPrefix"),
-                  t("itemsCountUnit"),
-                )}`}
+                {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")} · ${t("totalOnlyPrefix")} ${data.topTools.length} ${t("itemsCountUnit")}`}
               </Text>
             </View>
-            <TopLimitPills
-              value={toolsTopLimit}
-              totalCount={data.topTools.length}
-              label={t("topLimitLabel")}
-              palette={palette}
-              onChange={onToolsTopLimitChange}
-            />
           </View>
 
           {visibleTools.length === 0 ? (

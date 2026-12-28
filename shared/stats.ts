@@ -13,15 +13,6 @@ export type WrappedMetric = z.infer<typeof WrappedMetricSchema>;
 export const TokenTrendGranularitySchema = z.enum(["day", "week", "month", "year"]);
 export type TokenTrendGranularity = z.infer<typeof TokenTrendGranularitySchema>;
 
-export const TopLimitSchema = z.union([
-  z.literal(5),
-  z.literal(10),
-  z.literal(20),
-  z.literal(50),
-  z.literal(100),
-]);
-export type TopLimit = z.infer<typeof TopLimitSchema>;
-
 export const BreakdownModeSchema = z.enum(["model_agent", "agent"]);
 export type BreakdownMode = z.infer<typeof BreakdownModeSchema>;
 
@@ -211,11 +202,6 @@ export const WrappedPrefsSchema = z.object({
   selectedMonth: z.string().nullable().default(null),
   breakdownMode: BreakdownModeSchema.default("model_agent"),
   tokenTrendGranularity: TokenTrendGranularitySchema.default("day"),
-  modelsTopLimit: TopLimitSchema.default(5),
-  threadsTopLimit: TopLimitSchema.default(5),
-  workspacesTopLimit: TopLimitSchema.default(5),
-  skillsTopLimit: TopLimitSchema.default(5),
-  toolsTopLimit: TopLimitSchema.default(5),
 });
 export type WrappedPrefs = z.infer<typeof WrappedPrefsSchema>;
 

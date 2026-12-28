@@ -16,7 +16,7 @@ A Bento-style usage retrospective plugin for [Paseo](https://paseo.sh) — cover
   - **Top Workspaces**: Most active working directories by prompt count.
   - **Skills Used**: Custom skills detected from `SKILL.md` reads.
   - **MCP & Extension Tools**: Third-party MCP and extension tool calls with generic built-in tools filtered out.
-  - Every list card includes its own independent **Top 5 / 10 / 20 / 50 / 100** selector and automatic 10-per-page pagination.
+  - Every leaderboard card paginates cleanly at **5 items per page**.
 - **Clean Controls & Persistence**: `Local` / `All Hosts` multi-host fusion (merges online connected hosts), `7D` / `30D` / `All` / `YYYY-MM`, Wrapped vibrant palette or Paseo system theme, automatic EN / zh-CN localization, per-host persistent preferences, and clean 2x PNG poster export on Desktop/Web.
 
 ## Installation
