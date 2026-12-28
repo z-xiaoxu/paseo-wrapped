@@ -2,7 +2,12 @@ import { useTranslation } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { BreakdownMode, WrappedMetric, WrappedStatsOutput } from "../shared/stats";
+import type {
+  BreakdownMode,
+  WorkspaceToolTab,
+  WrappedMetric,
+  WrappedStatsOutput,
+} from "../shared/stats";
 import { formatTokensCompact } from "./charts";
 import { type BentoPalette, getProviderBarColor } from "./theme";
 import { messages } from "./translations";
@@ -14,6 +19,8 @@ export function DeepInsightsSection({
   palette,
   breakdownMode,
   onBreakdownModeChange,
+  workspaceToolTab,
+  onWorkspaceToolTabChange,
   onOpenAgent,
 }: {
   data: WrappedStatsOutput;
@@ -22,6 +29,8 @@ export function DeepInsightsSection({
   palette: BentoPalette;
   breakdownMode: BreakdownMode;
   onBreakdownModeChange: (mode: BreakdownMode) => void;
+  workspaceToolTab: WorkspaceToolTab;
+  onWorkspaceToolTabChange: (tab: WorkspaceToolTab) => void;
   onOpenAgent?: (agentId: string, serverId?: string) => void;
 }) {
   const { t } = useTranslation(messages);
@@ -83,6 +92,21 @@ export function DeepInsightsSection({
   );
 
   const maxProj = Math.max(...data.topProjects.map((p) => p.prompts), 1);
+  const maxTool = Math.max(...data.topTools.map((tl) => tl.calls), 1);
+
+  const metricNameLabel =
+    metric === "tokens"
+      ? t("metricTokens")
+      : metric === "hours"
+        ? t("metricHours")
+        : t("metricPrompts");
+
+  const formatWeekdayVal = (val: number): string => {
+    if (val <= 0) return "";
+    if (metric === "tokens") return formatTokensCompact(val);
+    if (metric === "hours") return `${val}h`;
+    return String(val);
+  };
 
   const tokenSourcesNote =
     tk.sources.length > 0
@@ -618,7 +642,7 @@ export function DeepInsightsSection({
           )}
         </View>
 
-        {/* Card B: Coding Rhythm & Streaks */}
+        {/* Card B: Usage Habits & Weekday Distribution */}
         <View
           style={{
             flex: compact ? undefined : 0.82,
@@ -631,20 +655,28 @@ export function DeepInsightsSection({
             gap: 14,
           }}
         >
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 6,
+            }}
+          >
             <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
               {t("rhythmCard")}
             </Text>
-            <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+            <Text style={{ color: palette.insightMuted, fontSize: 11.5, fontWeight: "600" }}>
               {selectedWeekday !== null
                 ? `${wdLabels[selectedWeekday]} · ${
                     metric === "tokens"
-                      ? formatTokensCompact(wdVals[selectedWeekday] ?? 0)
+                      ? `${formatTokensCompact(wdVals[selectedWeekday] ?? 0)} tokens`
                       : metric === "hours"
                         ? `${wdVals[selectedWeekday] ?? 0}h`
-                        : `${wdVals[selectedWeekday] ?? 0}p`
+                        : `${wdVals[selectedWeekday] ?? 0} ${t("promptsUnitShort")}`
                   }`
-                : t("rhythmSub")}
+                : `${t("rhythmSubPrefix")} · ${metricNameLabel}`}
             </Text>
           </View>
 
@@ -657,10 +689,10 @@ export function DeepInsightsSection({
                 padding: 10,
               }}
             >
-              <Text style={{ color: palette.insightFg, fontSize: 22, fontWeight: "800" }}>
-                {`${data.currentStreak}d`}
+              <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
+                {`${data.currentStreak} ${t("dayUnitShort")}`.trim()}
               </Text>
-              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 2 }}>
+              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 3 }}>
                 {t("streakCurrent")}
               </Text>
             </View>
@@ -672,10 +704,10 @@ export function DeepInsightsSection({
                 padding: 10,
               }}
             >
-              <Text style={{ color: palette.insightFg, fontSize: 22, fontWeight: "800" }}>
-                {`${data.longestStreak}d`}
+              <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
+                {`${data.longestStreak} ${t("dayUnitShort")}`.trim()}
               </Text>
-              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 2 }}>
+              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 3 }}>
                 {t("streakBest")}
               </Text>
             </View>
@@ -687,20 +719,21 @@ export function DeepInsightsSection({
                 padding: 10,
               }}
             >
-              <Text style={{ color: palette.insightFg, fontSize: 22, fontWeight: "800" }}>
-                {avgDailyPrompts}
+              <Text style={{ color: palette.insightFg, fontSize: 21, fontWeight: "800" }}>
+                {t("timesUnitShort") ? `${avgDailyPrompts} ${t("timesUnitShort")}` : avgDailyPrompts}
               </Text>
-              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 2 }}>
+              <Text style={{ color: palette.insightMuted, fontSize: 11, marginTop: 3 }}>
                 {t("avgActiveDay")}
               </Text>
             </View>
           </View>
 
-          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, height: 104 }}>
+          <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, height: 118 }}>
             {wdVals.map((val, idx) => {
               const isPeak = val > 0 && val === maxWd;
-              const barH = val > 0 ? Math.max(10, Math.round((val / maxWd) * 76)) : 5;
+              const barH = val > 0 ? Math.max(10, Math.round((val / maxWd) * 70)) : 5;
               const isSelected = selectedWeekday === idx;
+              const topLabel = formatWeekdayVal(val);
               return (
                 <Pressable
                   key={idx}
@@ -711,10 +744,20 @@ export function DeepInsightsSection({
                     height: "100%",
                     justifyContent: "flex-end",
                     alignItems: "center",
-                    gap: 6,
+                    gap: 4,
                     opacity: selectedWeekday !== null && !isSelected ? 0.55 : 1,
                   }}
                 >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      color: isPeak ? "#EC8034" : palette.insightMuted,
+                      fontSize: 9.5,
+                      fontWeight: isPeak ? "700" : "500",
+                    }}
+                  >
+                    {topLabel}
+                  </Text>
                   <View
                     style={{
                       width: "100%",
@@ -734,7 +777,7 @@ export function DeepInsightsSection({
         </View>
       </View>
 
-      {/* Row 2: Top 5 Threads + Top Workspaces & Tools */}
+      {/* Row 2: Top 5 Threads + Top Workspaces / Extension Tools */}
       <View style={{ flexDirection: compact ? "column" : "row", gap: compact ? 10 : 12 }}>
         {/* Card C: Top Threads */}
         <View
@@ -806,8 +849,8 @@ export function DeepInsightsSection({
                     </Text>
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-                    <Text style={{ color: palette.insightFg, fontSize: 13, fontWeight: "800" }}>
-                      {`${th.prompts}p`}
+                    <Text style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "700" }}>
+                      {`${th.prompts} ${t("promptsUnitShort")}`}
                     </Text>
                     {onOpenAgent ? (
                       <Icon name="ArrowUpRight" size={13} color={palette.insightMuted} />
@@ -819,7 +862,7 @@ export function DeepInsightsSection({
           )}
         </View>
 
-        {/* Card D: Top Workspaces & Tools */}
+        {/* Card D: Top Workspaces OR Extension/MCP Tools (cleanly separated tabs) */}
         <View
           style={{
             flex: compact ? undefined : 0.95,
@@ -831,77 +874,166 @@ export function DeepInsightsSection({
             gap: 12,
           }}
         >
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-            <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
-              {t("projToolsCard")}
-            </Text>
-            <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
-              {`${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
-            </Text>
-          </View>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <View style={{ gap: 2 }}>
+              <Text style={{ color: palette.insightFg, fontSize: 15, fontWeight: "800" }}>
+                {workspaceToolTab === "workspaces" ? t("workspacesCard") : t("toolsCard")}
+              </Text>
+              <Text style={{ color: palette.insightMuted, fontSize: 11 }}>
+                {workspaceToolTab === "workspaces"
+                  ? `${data.topProjects.length} ${t("workspacesCountUnit")}`
+                  : `${data.totalToolCalls.toLocaleString()} ${t("toolCallsUnit")}`}
+              </Text>
+            </View>
 
-          {data.topProjects.length > 0 ? (
-            <View style={{ gap: 9 }}>
-              {data.topProjects.slice(0, 4).map((proj) => (
-                <View key={proj.name} style={{ gap: 4 }}>
-                  <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-                    <Text
-                      numberOfLines={1}
-                      style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flex: 1 }}
-                    >
-                      {proj.name}
-                    </Text>
-                    <Text style={{ color: palette.insightMuted, fontSize: 11.5 }}>
-                      {`${proj.prompts}p`}
-                    </Text>
-                  </View>
-                  <View
+            <View
+              style={{
+                flexDirection: "row",
+                padding: 2,
+                borderRadius: 8,
+                backgroundColor: palette.pillGroupBg,
+                gap: 2,
+              }}
+            >
+              {(["workspaces", "tools"] as const).map((tab) => {
+                const active = workspaceToolTab === tab;
+                return (
+                  <Pressable
+                    key={tab}
+                    accessibilityRole="button"
+                    onPress={() => onWorkspaceToolTabChange(tab)}
                     style={{
-                      height: 6,
-                      borderRadius: 999,
-                      backgroundColor: palette.insightSubBg,
-                      overflow: "hidden",
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 6,
+                      backgroundColor: active ? palette.pillActiveBg : "transparent",
                     }}
                   >
+                    <Text
+                      style={{
+                        color: active ? palette.pillActiveFg : palette.pillInactiveFg,
+                        fontSize: 11,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {tab === "workspaces" ? t("tabWorkspaces") : t("tabTools")}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {workspaceToolTab === "workspaces" ? (
+            data.topProjects.length === 0 ? (
+              <Text style={{ color: palette.insightMuted, fontSize: 13 }}>{t("noData")}</Text>
+            ) : (
+              <View style={{ gap: 10 }}>
+                {data.topProjects.slice(0, 5).map((proj) => (
+                  <View key={proj.name} style={{ gap: 4 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{ color: palette.insightFg, fontSize: 13, fontWeight: "600", flex: 1 }}
+                      >
+                        {proj.name}
+                      </Text>
+                      <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "600" }}>
+                        {`${proj.prompts.toLocaleString()} ${t("promptsUnitShort")}`}
+                      </Text>
+                    </View>
                     <View
                       style={{
-                        height: "100%",
-                        width: `${Math.max(4, Math.round((proj.prompts / maxProj) * 100))}%`,
+                        height: 6,
                         borderRadius: 999,
-                        backgroundColor: "#F08754",
+                        backgroundColor: palette.insightSubBg,
+                        overflow: "hidden",
                       }}
-                    />
+                    >
+                      <View
+                        style={{
+                          height: "100%",
+                          width: `${Math.max(4, Math.round((proj.prompts / maxProj) * 100))}%`,
+                          borderRadius: 999,
+                          backgroundColor: "#F08754",
+                        }}
+                      />
+                    </View>
                   </View>
-                </View>
-              ))}
+                ))}
+              </View>
+            )
+          ) : data.topTools.length === 0 ? (
+            <Text style={{ color: palette.insightMuted, fontSize: 12.5, lineHeight: 19 }}>
+              {t("noCustomToolsHint")}
+            </Text>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {data.topTools.slice(0, 6).map((tl) => {
+                const dotIdx = tl.name.indexOf(".");
+                const ns = dotIdx > 0 ? tl.name.slice(0, dotIdx) : null;
+                const shortName = dotIdx > 0 ? tl.name.slice(dotIdx + 1) : tl.name;
+                return (
+                  <View key={tl.name} style={{ gap: 4 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+                        {ns ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 6,
+                              paddingVertical: 1.5,
+                              borderRadius: 5,
+                              backgroundColor: palette.insightSubBg,
+                            }}
+                          >
+                            <Text style={{ color: palette.insightMuted, fontSize: 10.5, fontWeight: "700" }}>
+                              {ns}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <Text
+                          numberOfLines={1}
+                          style={{ color: palette.insightFg, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}
+                        >
+                          {shortName}
+                        </Text>
+                      </View>
+                      <Text style={{ color: palette.insightMuted, fontSize: 12, fontWeight: "700" }}>
+                        {t("timesUnitShort")
+                          ? `${tl.calls.toLocaleString()} ${t("timesUnitShort")}`
+                          : tl.calls.toLocaleString()}
+                      </Text>
+                    </View>
+                    <View
+                      style={{
+                        height: 6,
+                        borderRadius: 999,
+                        backgroundColor: palette.insightSubBg,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <View
+                        style={{
+                          height: "100%",
+                          width: `${Math.max(4, Math.round((tl.calls / maxTool) * 100))}%`,
+                          borderRadius: 999,
+                          backgroundColor: "#5B9BFF",
+                        }}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
             </View>
-          ) : null}
-
-          {data.topTools.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 2 }}>
-              {data.topTools.map((tl) => (
-                <View
-                  key={tl.name}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                    paddingHorizontal: 9,
-                    paddingVertical: 5,
-                    borderRadius: 8,
-                    backgroundColor: palette.insightSubBg,
-                  }}
-                >
-                  <Text style={{ color: "#3B82F6", fontSize: 11.5, fontWeight: "700" }}>
-                    {tl.name}
-                  </Text>
-                  <Text style={{ color: palette.insightFg, fontSize: 11.5, fontWeight: "700" }}>
-                    {tl.calls.toLocaleString()}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ) : null}
+          )}
         </View>
       </View>
     </View>

@@ -174,6 +174,9 @@ export type WrappedStatsOutput = z.infer<typeof WrappedStatsOutputSchema>;
 export const BreakdownModeSchema = z.enum(["model_agent", "agent"]);
 export type BreakdownMode = z.infer<typeof BreakdownModeSchema>;
 
+export const WorkspaceToolTabSchema = z.enum(["workspaces", "tools"]);
+export type WorkspaceToolTab = z.infer<typeof WorkspaceToolTabSchema>;
+
 export const VisualStyleSchema = z.enum(["wrapped", "system"]);
 
 export const WrappedPrefsSchema = z.object({
@@ -183,6 +186,7 @@ export const WrappedPrefsSchema = z.object({
   range: WrappedRangeSchema.default("30d"),
   selectedMonth: z.string().nullable().default(null),
   breakdownMode: BreakdownModeSchema.default("model_agent"),
+  workspaceToolTab: WorkspaceToolTabSchema.default("workspaces"),
 });
 export type WrappedPrefs = z.infer<typeof WrappedPrefsSchema>;
 

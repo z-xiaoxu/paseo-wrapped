@@ -40,6 +40,7 @@ const DEFAULT_PREFS: WrappedPrefs = {
   range: "30d",
   selectedMonth: null,
   breakdownMode: "model_agent",
+  workspaceToolTab: "workspaces",
 };
 
 // Module-level cache prevents visual flicker when remounting the screen between tabs
@@ -141,7 +142,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     [host.id],
   );
 
-  const { visualStyle, scope, metric, range, breakdownMode } = prefs;
+  const { visualStyle, scope, metric, range, breakdownMode, workspaceToolTab } = prefs;
   const selectedMonth = prefs.selectedMonth ?? undefined;
 
   const [drilldown, setDrilldown] = useState<DrilldownKind>(null);
@@ -901,6 +902,8 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           palette={palette}
           breakdownMode={breakdownMode}
           onBreakdownModeChange={(mode) => updatePrefs({ breakdownMode: mode })}
+          workspaceToolTab={workspaceToolTab}
+          onWorkspaceToolTabChange={(tab) => updatePrefs({ workspaceToolTab: tab })}
           onOpenAgent={openAgentHandler}
         />
 
