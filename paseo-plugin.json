@@ -1,0 +1,17 @@
+{
+  "id": "paseo-wrapped",
+  "name": "Paseo Wrapped",
+  "description": "Bento-style retrospective for models, agents, tokens, concurrency, hours, prompts, and activity heatmaps.",
+  "icon": "assets/icon.png",
+  "media": ["assets/screenshot-en.png"],
+  "requirements": {
+    "paseo": ">=0.21.0"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "Paseo Wrapped",
+      "description": "Bento 风格统计回顾：主力模型与 Agent、Token 消耗与缓存命中率、峰值并发、单日工时、最忙时段与活跃热力图。",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
+  }
+}
