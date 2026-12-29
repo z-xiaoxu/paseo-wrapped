@@ -46,15 +46,23 @@ export default function contribute(server: PluginServerContext) {
       console.error("[paseo-wrapped] failed to list connected hosts:", err);
     }
 
-    const localData = readLocalHostData(selfServerId, selfLabel);
-    const localTokens = await readLocalTokenEvents();
+    let localTokensOk = true;
+    let localTokens: Awaited<ReturnType<typeof readLocalTokenEvents>>;
+    try {
+      localTokens = await readLocalTokenEvents();
+    } catch (err) {
+      localTokensOk = false;
+      console.error("[paseo-wrapped] local token scan failed:", err);
+      localTokens = { loadedAt: Date.now(), events: [], sources: [], reads: [] };
+    }
+    const localData = readLocalHostData(selfServerId, selfLabel, localTokens.reads);
     const datasets = [localData];
     const tokenEvents = [...localTokens.events];
     const tokenSourceSet = new Set<string>(localTokens.sources);
 
     // Local mode stays strictly local (no remote SDK or SSH calls).
     let totalHostCount = 1;
-    let tokenHostCount = 1;
+    let tokenHostCount = localTokensOk ? 1 : 0;
 
     if (input.scope === "all" && onlineRemotes.length > 0) {
       // Single-SSH combined fetch retrieves BOTH token logs AND complete Paseo SQLite activity

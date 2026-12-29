@@ -5,14 +5,18 @@ import path from "node:path";
 import {
   type HostRawData,
   type RawPromptEvent,
-  type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
-  extractSkillNamesFromToolDetail,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
 } from "./aggregator";
+import {
+  type AgentSessions,
+  type CliRead,
+  createSkillCollector,
+  extractSkillNamesFromToolDetail,
+} from "./skill-reads";
 
 interface SqliteStatement {
   all(...params: unknown[]): Record<string, unknown>[];
@@ -53,7 +57,10 @@ function deriveProjectName(cwd: string | undefined): string {
   return base || cleaned;
 }
 
-function loadAgentMetaMap(paseoHome: string): Map<string, AgentMeta> {
+function loadAgentMetaMap(
+  paseoHome: string,
+  skills: ReturnType<typeof createSkillCollector>,
+): Map<string, AgentMeta> {
   const map = new Map<string, AgentMeta>();
   const agentsRoot = path.join(paseoHome, "agents");
   if (!fs.existsSync(agentsRoot)) return map;
@@ -78,14 +85,14 @@ function loadAgentMetaMap(paseoHome: string): Map<string, AgentMeta> {
       if (!file.endsWith(".json")) continue;
       try {
         const raw = fs.readFileSync(path.join(subDir, file), "utf8");
-        const parsed = JSON.parse(raw) as {
-          id?: string;
+        const parsed = JSON.parse(raw) as AgentSessions & {
           provider?: string;
           title?: string;
           cwd?: string;
           config?: { model?: string };
         };
         if (!parsed.id) continue;
+        skills.register(parsed);
         map.set(parsed.id, {
           provider: parsed.provider ?? "unknown",
           model: parsed.config?.model ?? "",
@@ -104,12 +111,17 @@ interface LocalCache {
   mtimeMs: number;
   loadedAt: number;
   data: HostRawData;
+  reads: CliRead[];
 }
 
 let cachedLocal: LocalCache | null = null;
 const MAX_UNTAGGED_GAP_MS = 15 * 60_000;
 
-export function readLocalHostData(selfServerId: string | null, hostLabel: string): HostRawData {
+export function readLocalHostData(
+  selfServerId: string | null,
+  hostLabel: string,
+  reads: CliRead[],
+): HostRawData {
   const paseoHome = getPaseoHome();
   const dbPath = path.join(paseoHome, "paseo.db");
 
@@ -124,6 +136,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
 
   if (
     cachedLocal &&
+    cachedLocal.reads === reads &&
     cachedLocal.mtimeMs === effectiveMtime &&
     Date.now() - cachedLocal.loadedAt < 30_000 &&
     cachedLocal.data.hostLabel === hostLabel &&
@@ -132,14 +145,15 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
     return cachedLocal.data;
   }
 
-  const agents = loadAgentMetaMap(paseoHome);
+  const skillCollector = createSkillCollector(extractSkillNamesFromToolDetail);
+  const agents = loadAgentMetaMap(paseoHome, skillCollector);
+  const scoped = new Set<string>();
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(dbPath, { readOnly: true });
 
   const prompts: RawPromptEvent[] = [];
   const turns: RawTurnInterval[] = [];
   const tools: RawToolEvent[] = [];
-  const skills: RawSkillEvent[] = [];
 
   try {
     const scopeRows = db
@@ -148,6 +162,7 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
 
     const scopes = new Map<number, { agentId: string; isSubagent: boolean }>();
     for (const s of scopeRows) {
+      scoped.add(s.agent_id);
       scopes.set(s.id, { agentId: s.agent_id, isSubagent: s.subagent_id !== null });
     }
 
@@ -184,7 +199,11 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
                 CASE
                   WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.command')
                   ELSE NULL
-                END AS tool_cmd
+                END AS tool_cmd,
+                CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.callId') END AS call_id,
+                CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.exitCode') END AS exit_code,
+                CASE WHEN item_type = 'tool_call' AND json_extract(row, '$.item.name') = 'skill'
+                  THEN substr(json_extract(row, '$.item.detail.output'), 1, 256) END AS skill_output
          FROM timeline_rows
          WHERE retired_by IS NULL
          ORDER BY scope_id, seq_start`,
@@ -202,6 +221,9 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
       mcp_tool: string | null;
       tool_path: string | null;
       tool_cmd: string | null;
+      call_id: string | null;
+      exit_code: number | null;
+      skill_output: string | null;
     }>;
 
     // Pre-scan first provider_switch.fromModel per scope so prompts before a model switch
@@ -281,16 +303,10 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
         } else if (r.extra) {
           tools.push({ tsMs, name: r.extra });
         }
-        if (r.tool_status !== "failed") {
-          const detectedSkills = extractSkillNamesFromToolDetail(
-            r.tool_path,
-            r.tool_cmd,
-            r.extra,
-          );
-          for (const skName of detectedSkills) {
-            skills.push({ tsMs, name: skName, agentKey });
-          }
-        }
+        skillCollector.timeline(
+          sc.agentId, r.call_id, tsMs, r.tool_status, r.extra, r.tool_path,
+          r.tool_cmd, r.exit_code, r.skill_output,
+        );
       }
 
       const rawProv = r.prov ?? meta?.provider;
@@ -355,7 +371,10 @@ export function readLocalHostData(selfServerId: string | null, hostLabel: string
     db.close();
   }
 
+  const skills = skillCollector.finish(scoped, reads).map(([tsMs, name, id]) => ({
+    tsMs, name, agentKey: (selfServerId ?? "local") + ":" + id,
+  }));
   const data: HostRawData = { serverId: selfServerId, hostLabel, prompts, turns, tools, skills };
-  cachedLocal = { mtimeMs: effectiveMtime, loadedAt: Date.now(), data };
+  cachedLocal = { mtimeMs: effectiveMtime, loadedAt: Date.now(), data, reads };
   return data;
 }

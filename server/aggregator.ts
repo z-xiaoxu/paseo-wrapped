@@ -44,46 +44,6 @@ export interface HostRawData {
   skills: RawSkillEvent[];
 }
 
-const SKILL_PATH_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
-const DESTRUCTIVE_CMD_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
-export const WRITE_TOOL_NAMES = new Set([
-  "write_file",
-  "edit_file",
-  "delete_file",
-  "apply_patch",
-  "replace_file_content",
-  "multi_replace_file_content",
-  "write",
-  "edit",
-  "multiedit",
-]);
-
-export function extractSkillNamesFromToolDetail(
-  filePath: string | null | undefined,
-  command: string | null | undefined,
-  toolName?: string | null,
-): string[] {
-  if (toolName && WRITE_TOOL_NAMES.has(toolName.trim().toLowerCase())) {
-    return [];
-  }
-  const found = new Set<string>();
-  if (filePath && filePath.includes("SKILL.md")) {
-    SKILL_PATH_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = SKILL_PATH_RE.exec(filePath)) !== null) {
-      if (m[1]) found.add(m[1]);
-    }
-  }
-  if (command && command.includes("SKILL.md") && !DESTRUCTIVE_CMD_RE.test(command)) {
-    SKILL_PATH_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = SKILL_PATH_RE.exec(command)) !== null) {
-      if (m[1]) found.add(m[1]);
-    }
-  }
-  return Array.from(found);
-}
-
 export const BUILTIN_TOOL_EXACT = new Set([
   "shell",
   "bash",
@@ -159,6 +119,7 @@ function isBuiltinGenericTool(name: string): boolean {
 export function normalizeProviderFamily(provider: string | null | undefined): string {
   if (!provider) return "Other";
   const lower = provider.toLowerCase();
+  if (lower === "dsh-pi") return "DSH";
   if (lower.includes("antigravity") || lower.includes("gemini")) return "Gemini";
   if (lower.includes("codex") || lower.includes("openai")) return "Codex";
   if (lower.includes("claude") || lower.includes("anthropic")) return "Claude";
@@ -171,6 +132,7 @@ export function normalizeProviderFamily(provider: string | null | undefined): st
 export function normalizeAgentLabel(provider: string | null | undefined): string {
   if (!provider) return "Other";
   const lower = provider.toLowerCase();
+  if (lower === "dsh-pi") return "DSH";
   if (lower.includes("antigravity")) return "Antigravity";
   if (lower.includes("codex")) return "Codex";
   if (lower.includes("claude")) return "Claude Code";
@@ -955,7 +917,6 @@ export function aggregateWrappedStats(input: {
       .map(([name, count]) => ({ name, prompts: count })),
     topSkills: Array.from(skillCalls.entries())
       .sort((a, b) => b[1].calls - a[1].calls)
-      .slice(0, 100)
       .map(([name, info]) => ({ name, calls: info.calls, sessions: info.sessions.size })),
     topTools: Array.from(toolCalls.entries())
       .sort((a, b) => b[1] - a[1])

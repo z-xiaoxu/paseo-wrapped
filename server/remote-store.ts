@@ -3,14 +3,13 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   type HostRawData,
   type RawPromptEvent,
-  type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
-  extractSkillNamesFromToolDetail,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
 } from "./aggregator";
+import { createSkillCollector, extractSkillNamesFromToolDetail } from "./skill-reads";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
@@ -70,7 +69,7 @@ function refreshSingleRemoteHost(
     const prompts: RawPromptEvent[] = [];
     const turns: RawTurnInterval[] = [];
     const tools: RawToolEvent[] = [];
-    const skills: RawSkillEvent[] = [];
+    const skillCollector = createSkillCollector(extractSkillNamesFromToolDetail);
 
     try {
       const allAgents: Array<{
@@ -116,10 +115,11 @@ function refreshSingleRemoteHost(
             type: string;
             name?: string;
             status?: string;
+            callId?: string;
             fromModel?: string;
             toModel?: string;
             mcp?: { server?: string; tool?: string } | null;
-            detail?: { filePath?: string; path?: string; command?: string };
+            detail?: { filePath?: string; path?: string; command?: string; exitCode?: number; output?: string };
           };
         }> = [];
 
@@ -198,19 +198,12 @@ function refreshSingleRemoteHost(
             } else if (typeof row.item.name === "string" && row.item.name) {
               tools.push({ tsMs, name: row.item.name });
             }
-            if (row.item.status !== "failed") {
-              const detail = row.item.detail;
-              if (detail) {
-                const detected = extractSkillNamesFromToolDetail(
-                  detail.filePath ?? detail.path,
-                  detail.command,
-                  row.item.name,
-                );
-                for (const skName of detected) {
-                  skills.push({ tsMs, name: skName, agentKey });
-                }
-              }
-            }
+            const detail = row.item.detail;
+            skillCollector.timeline(
+              agentId, row.item.callId ?? null, tsMs, row.item.status ?? null, row.item.name ?? null,
+              detail?.filePath ?? detail?.path ?? null, detail?.command ?? null,
+              detail?.exitCode ?? null, detail?.output ?? null,
+            );
           }
 
           const rawProv = row.provider || baseProvider;
@@ -301,6 +294,9 @@ function refreshSingleRemoteHost(
       await remote.dispose();
     }
 
+    const skills = skillCollector.finish(new Set(), []).map(([tsMs, name, id]) => ({
+      tsMs, name, agentKey: serverId + ":" + id,
+    }));
     const data: HostRawData = { serverId, hostLabel, prompts, turns, tools, skills };
     if (!stopped) {
       remoteCache.set(serverId, { fetchedAt: Date.now(), data });

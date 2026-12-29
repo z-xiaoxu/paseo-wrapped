@@ -9,12 +9,13 @@ import {
   type RawSkillEvent,
   type RawToolEvent,
   type RawTurnInterval,
-  WRITE_TOOL_NAMES,
   normalizeAgentLabel,
   normalizeProviderFamily,
   prettifyModelName,
 } from "./aggregator";
-import type { RawTokenEvent } from "./token-store";
+import { hydrateTokenEvents, type RawTokenEvent } from "./token-store";
+import { scanUsage, type TokenBucket } from "./usage-scanner";
+import { createSkillCollector, extractSkillNamesFromToolDetail } from "./skill-reads";
 
 export interface RemoteSshTarget {
   serverId: string;
@@ -34,7 +35,7 @@ export interface RemoteSshHostResult {
 interface RemoteSshCacheEntry {
   fetchedAt: number;
   lastSuccessAt: number | null;
-  tokensOk: boolean;
+  lastRefreshOk: boolean;
   events: RawTokenEvent[];
   sources: string[];
   activity: HostRawData | null;
@@ -69,7 +70,7 @@ function parseSshTarget(targetDescription: string): { host: string; port: string
 
 function getLocalRemoteCachePath(): { dir: string; file: string } {
   const dir = path.join(os.homedir(), ".cache");
-  return { dir, file: path.join(dir, "paseo-wrapped-remote-cache-v1.json") };
+  return { dir, file: path.join(dir, "paseo-wrapped-remote-cache-v3.json") };
 }
 
 function loadLocalDiskCacheOnce(): void {
@@ -82,12 +83,12 @@ function loadLocalDiskCacheOnce(): void {
       v?: number;
       hosts?: Record<string, RemoteSshCacheEntry>;
     };
-    if (parsed && parsed.v === 1 && parsed.hosts && typeof parsed.hosts === "object") {
+    if (parsed && parsed.v === 3 && parsed.hosts && typeof parsed.hosts === "object") {
       for (const [serverId, entry] of Object.entries(parsed.hosts)) {
         if (entry && entry.lastSuccessAt && Array.isArray(entry.events)) {
           // Mark loaded entries as stale (fetchedAt = 0) so first All Hosts click returns
           // instantly (<20ms) while silently refreshing fresh data in the background.
-          remoteSshCache.set(serverId, { ...entry, fetchedAt: 0 });
+          remoteSshCache.set(serverId, { ...entry, fetchedAt: 0, lastRefreshOk: false });
         }
       }
     }
@@ -107,203 +108,23 @@ function saveLocalDiskCache(): void {
       }
     }
     const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, hosts }), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ v: 3, hosts }), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch {
     // Ignore read-only filesystem errors
   }
 }
 
-// Self-contained async Node script executed over stdin on SSH-connected Paseo daemons.
-// In ONE SSH call it fetches both:
-// 1. CLI token logs (incremental per-file cache at ~/.cache/paseo-wrapped-token-cache-v2.json, 0600,
-//    supporting Codex .jsonl.zst streaming decompression + Claude dedup)
-// 2. Complete Paseo SQLite activity (read-only node:sqlite on $PASEO_HOME/paseo.db + agents/)
-//    with zero pagination truncation and ~2ms query time.
+// Serialize the same self-contained parsers used locally. Only aggregate statistics cross SSH.
 const REMOTE_COMBINED_SCRIPT = String.raw`
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const readline = require("readline");
-const zlib = require("zlib");
+const fs = require("node:fs");
+const path = require("node:path");
+const home = require("node:os").homedir();
+const scan = ${scanUsage.toString()};
+const extract = ${extractSkillNamesFromToolDetail.toString()};
+const makeSkills = ${createSkillCollector.toString()};
 
-const home = os.homedir();
-const cacheDir = path.join(home, ".cache");
-const cachePath = path.join(cacheDir, "paseo-wrapped-token-cache-v2.json");
-const hasZstd = typeof zlib.createZstdDecompress === "function";
-
-function loadCache() {
-  try {
-    if (!fs.existsSync(cachePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
-    if (parsed && parsed.v === 2 && parsed.files && typeof parsed.files === "object") {
-      return parsed.files;
-    }
-  } catch {}
-  return {};
-}
-
-function saveCache(files) {
-  try {
-    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-    const tmp = cachePath + ".tmp." + process.pid + "." + Math.random().toString(36).slice(2);
-    fs.writeFileSync(tmp, JSON.stringify({ v: 2, files }), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, cachePath);
-  } catch {}
-}
-
-function walk(dir, suffixes, out, depth) {
-  if (depth < 0 || !fs.existsSync(dir)) return;
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) walk(full, suffixes, out, depth - 1);
-    else if (e.isFile() && suffixes.some((s) => e.name.endsWith(s))) out.push(full);
-  }
-}
-
-async function forEachLine(filePath, onLine) {
-  const isZst = filePath.endsWith(".zst");
-  if (isZst && !hasZstd) return;
-  const fileStream = fs.createReadStream(filePath);
-  const input = isZst ? fileStream.pipe(zlib.createZstdDecompress()) : fileStream;
-  const rl = readline.createInterface({ input, crlfDelay: Infinity });
-  try {
-    for await (const line of rl) {
-      if (line) onLine(line);
-    }
-  } catch {} finally {
-    rl.close();
-    fileStream.destroy();
-  }
-}
-
-function makeFileBuckets() {
-  const map = new Map();
-  return {
-    add(tsMs, agentLabel, providerHint, rawModel, inU, cr, out, rsn) {
-      if (!Number.isFinite(tsMs) || inU + cr + out <= 0) return;
-      const slot = Math.floor(tsMs / 1800000) * 1800000;
-      const key = slot + "\0" + agentLabel + "\0" + providerHint + "\0" + (rawModel || "");
-      let cur = map.get(key);
-      if (!cur) {
-        cur = [slot, agentLabel, providerHint, rawModel || "", 0, 0, 0, 0];
-        map.set(key, cur);
-      }
-      cur[4] += inU;
-      cur[5] += cr;
-      cur[6] += out;
-      cur[7] += rsn;
-    },
-    values() { return Array.from(map.values()); },
-  };
-}
-
-async function parseAntigravity(fp) {
-  const fb = makeFileBuckets();
-  await forEachLine(fp, (line) => {
-    if (!line.includes("input_tokens")) return;
-    try {
-      const o = JSON.parse(line);
-      if (typeof o.input_tokens !== "number" && typeof o.output_tokens !== "number") return;
-      if (!o.created_at) return;
-      const inU = Math.max(0, Math.round(o.input_tokens || 0));
-      const cr = Math.max(0, Math.round(o.cache_read_tokens || 0));
-      const out = Math.max(0, Math.round(o.output_tokens || 0));
-      if (inU + cr + out > 0) fb.add(Date.parse(o.created_at), "Antigravity", "Gemini", o.model || "", inU, cr, out, 0);
-    } catch {}
-  });
-  return fb.values();
-}
-
-async function parseCodex(fp) {
-  const fb = makeFileBuckets();
-  let curModel = "";
-  let prev = null;
-  await forEachLine(fp, (line) => {
-    if (line.includes('"turn_context"') || line.includes('"session_meta"')) {
-      try {
-        const o = JSON.parse(line);
-        if (o.payload && o.payload.model) curModel = o.payload.model;
-      } catch {}
-      return;
-    }
-    if (!line.includes('"token_count"')) return;
-    try {
-      const o = JSON.parse(line);
-      if (o.type !== "event_msg" || !o.payload || o.payload.type !== "token_count") return;
-      const tot = o.payload.info && o.payload.info.total_token_usage;
-      if (!tot || !o.timestamp) return;
-      const tsMs = Date.parse(o.timestamp);
-      if (!Number.isFinite(tsMs)) return;
-      const inT = Math.max(0, Math.round(tot.input_tokens || 0));
-      const crT = Math.max(0, Math.round(tot.cached_input_tokens || 0));
-      const outT = Math.max(0, Math.round(tot.output_tokens || 0));
-      const rsnT = Math.max(0, Math.round(tot.reasoning_output_tokens || 0));
-      let dIn, dCr, dOut, dRsn;
-      if (!prev || inT < prev[0] || outT < prev[2]) {
-        dIn = inT; dCr = crT; dOut = outT; dRsn = rsnT;
-      } else {
-        dIn = inT - prev[0];
-        dCr = Math.max(0, crT - prev[1]);
-        dOut = outT - prev[2];
-        dRsn = Math.max(0, rsnT - prev[3]);
-      }
-      prev = [inT, crT, outT, rsnT];
-      if (dIn === 0 && dCr === 0 && dOut === 0) return;
-      fb.add(tsMs, "Codex", "Codex", curModel, Math.max(0, dIn - dCr), dCr, dOut, dRsn);
-    } catch {}
-  });
-  return fb.values();
-}
-
-async function parsePi(fp) {
-  const fb = makeFileBuckets();
-  await forEachLine(fp, (line) => {
-    if (!line.includes('"usage"')) return;
-    try {
-      const o = JSON.parse(line);
-      const u = o.message && o.message.usage;
-      if (!u || !o.timestamp) return;
-      const inU = Math.max(0, Math.round((u.input || 0) + (u.cacheWrite || 0)));
-      const cr = Math.max(0, Math.round(u.cacheRead || 0));
-      const out = Math.max(0, Math.round(u.output || 0));
-      const rsn = Math.max(0, Math.round(u.reasoning || 0));
-      if (inU + cr + out > 0) fb.add(Date.parse(o.timestamp), "Pi", "Pi", (o.message && o.message.model) || "", inU, cr, out, rsn);
-    } catch {}
-  });
-  return fb.values();
-}
-
-async function parseClaude(fp) {
-  const keyed = new Map();
-  const unkeyed = [];
-  await forEachLine(fp, (line) => {
-    if (!line.includes('"usage"')) return;
-    try {
-      const o = JSON.parse(line);
-      const u = o.message && o.message.usage;
-      if (!u || !o.timestamp) return;
-      const tsMs = Date.parse(o.timestamp);
-      if (!Number.isFinite(tsMs)) return;
-      const inU = Math.max(0, Math.round((u.input_tokens || 0) + (u.cache_creation_input_tokens || 0)));
-      const cr = Math.max(0, Math.round(u.cache_read_input_tokens || 0));
-      const out = Math.max(0, Math.round(u.output_tokens || 0));
-      if (inU + cr + out <= 0) return;
-      const rec = [tsMs, (o.message && o.message.model) || "", inU, cr, out];
-      const dk = o.requestId ? ("r:" + o.requestId) : (o.message && o.message.id ? ("m:" + o.message.id) : null);
-      if (dk) keyed.set(dk, rec);
-      else unkeyed.push(rec);
-    } catch {}
-  });
-  const fb = makeFileBuckets();
-  for (const r of keyed.values()) fb.add(r[0], "Claude Code", "Claude", r[1], r[2], r[3], r[4], 0);
-  for (const r of unkeyed) fb.add(r[0], "Claude Code", "Claude", r[1], r[2], r[3], r[4], 0);
-  return fb.values();
-}
-
-function readRemotePaseoActivity() {
+function readRemotePaseoActivity(reads) {
   try {
     const sqlite = require("node:sqlite");
     if (!sqlite || !sqlite.DatabaseSync) return null;
@@ -312,6 +133,7 @@ function readRemotePaseoActivity() {
     if (!fs.existsSync(dbPath)) return null;
 
     const agents = new Map();
+    const skillCollector = makeSkills(extract);
     const agentsRoot = path.join(paseoHome, "agents");
     if (fs.existsSync(agentsRoot)) {
       try {
@@ -327,6 +149,7 @@ function readRemotePaseoActivity() {
               if (!p || !p.id) continue;
               const cwd = typeof p.cwd === "string" ? p.cwd.replace(/[\\/]+$/, "") : "";
               const base = cwd ? (cwd === home.replace(/[\\/]+$/, "") ? "~ (Home)" : (path.basename(cwd) || cwd)) : "default";
+              skillCollector.register(p);
               agents.set(p.id, {
                 provider: p.provider || "unknown",
                 model: (p.config && p.config.model) || "",
@@ -339,9 +162,6 @@ function readRemotePaseoActivity() {
       } catch {}
     }
 
-    const SKILL_RE = /[/\\]skills[/\\]([a-zA-Z0-9_.-]+)[/\\]SKILL\.md/g;
-    const DESTRUCTIVE_RE = /^\s*(rm|mv|cp|find|ls|chmod|chown|git)\b/i;
-    const WRITE_TOOLS = new Set(${JSON.stringify(Array.from(WRITE_TOOL_NAMES))});
     const BUILTIN_EXACT = new Set(${JSON.stringify(Array.from(BUILTIN_TOOL_EXACT))});
     function isBuiltin(name) {
       const t = (name || "").trim().toLowerCase();
@@ -353,7 +173,7 @@ function readRemotePaseoActivity() {
     const prompts = [];
     const turns = [];
     const tools = [];
-    const skills = [];
+    const scoped = new Set();
     const titleList = [];
     const titleIdxMap = new Map();
     function internTitle(s) {
@@ -365,7 +185,10 @@ function readRemotePaseoActivity() {
     try {
       const scopeRows = db.prepare("SELECT id, agent_id, subagent_id FROM timeline_scopes").all();
       const scopes = new Map();
-      for (const s of scopeRows) scopes.set(s.id, { agentId: s.agent_id, isSub: s.subagent_id !== null });
+      for (const s of scopeRows) {
+        scoped.add(s.agent_id);
+        scopes.set(s.id, { agentId: s.agent_id, isSub: s.subagent_id !== null });
+      }
 
       const rows = db.prepare(
         "SELECT scope_id, turn_id, item_type," +
@@ -377,7 +200,11 @@ function readRemotePaseoActivity() {
         " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.server') ELSE NULL END AS mcp_server," +
         " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.mcp.tool') ELSE NULL END AS mcp_tool," +
         " CASE WHEN item_type = 'tool_call' THEN COALESCE(json_extract(row, '$.item.detail.filePath'), json_extract(row, '$.item.detail.path')) ELSE NULL END AS tool_path," +
-        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.command') ELSE NULL END AS tool_cmd" +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.command') ELSE NULL END AS tool_cmd," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.callId') END AS call_id," +
+        " CASE WHEN item_type = 'tool_call' THEN json_extract(row, '$.item.detail.exitCode') END AS exit_code," +
+        " CASE WHEN item_type = 'tool_call' AND json_extract(row, '$.item.name') = 'skill'" +
+        " THEN substr(json_extract(row, '$.item.detail.output'), 1, 256) END AS skill_output" +
         " FROM timeline_rows WHERE retired_by IS NULL ORDER BY scope_id, seq_start"
       ).all();
 
@@ -429,23 +256,10 @@ function readRemotePaseoActivity() {
           } else if (r.extra && !isBuiltin(r.extra)) {
             tools.push([tsMs, r.extra, 0]);
           }
-          if (r.tool_status !== "failed") {
-            const tn = (r.extra || "").trim().toLowerCase();
-            if (!WRITE_TOOLS.has(tn)) {
-              const found = new Set();
-              if (r.tool_path && r.tool_path.includes("SKILL.md")) {
-                SKILL_RE.lastIndex = 0;
-                let m;
-                while ((m = SKILL_RE.exec(r.tool_path)) !== null) if (m[1]) found.add(m[1]);
-              }
-              if (r.tool_cmd && r.tool_cmd.includes("SKILL.md") && !DESTRUCTIVE_RE.test(r.tool_cmd)) {
-                SKILL_RE.lastIndex = 0;
-                let m;
-                while ((m = SKILL_RE.exec(r.tool_cmd)) !== null) if (m[1]) found.add(m[1]);
-              }
-              for (const sk of found) skills.push([tsMs, sk, sc.agentId]);
-            }
-          }
+          skillCollector.timeline(
+            sc.agentId, r.call_id, tsMs, r.tool_status, r.extra, r.tool_path,
+            r.tool_cmd, r.exit_code, r.skill_output,
+          );
         }
 
         const rawProv = r.prov || (meta && meta.provider) || "unknown";
@@ -481,90 +295,16 @@ function readRemotePaseoActivity() {
     } finally {
       db.close();
     }
-    return { titles: titleList, prompts, turns, tools, skills };
+    return { titles: titleList, prompts, turns, tools, skills: skillCollector.finish(scoped, reads) };
   } catch {
     return null;
   }
 }
 
 (async () => {
-  const cacheFiles = loadCache();
-  const seen = new Set();
-  let dirty = false;
-  const targets = [];
-
-  const agyRoot = path.join(home, ".gemini", "antigravity-cli", "brain");
-  if (fs.existsSync(agyRoot)) {
-    try {
-      for (const e of fs.readdirSync(agyRoot, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
-        const p = path.join(agyRoot, e.name, ".system_generated", "logs", "transcript.jsonl");
-        if (fs.existsSync(p)) targets.push({ p, src: "Antigravity", parse: parseAntigravity });
-      }
-    } catch {}
-  }
-
-  const codexSuffixes = hasZstd ? [".jsonl", ".jsonl.zst"] : [".jsonl"];
-  const codexFiles = [];
-  walk(path.join(home, ".codex", "sessions"), codexSuffixes, codexFiles, 5);
-  walk(path.join(home, ".codex", "archived_sessions"), codexSuffixes, codexFiles, 5);
-  for (const p of codexFiles) targets.push({ p, src: "Codex", parse: parseCodex });
-
-  const piFiles = [];
-  walk(path.join(home, ".pi", "agent", "sessions"), [".jsonl"], piFiles, 5);
-  for (const p of piFiles) targets.push({ p, src: "Pi", parse: parsePi });
-
-  const claudeFiles = [];
-  walk(path.join(home, ".claude", "projects"), [".jsonl"], claudeFiles, 5);
-  for (const p of claudeFiles) targets.push({ p, src: "Claude Code", parse: parseClaude });
-
-  const merged = new Map();
-  const sources = new Set();
-
-  for (const item of targets) {
-    seen.add(item.p);
-    let st;
-    try { st = fs.statSync(item.p); } catch { continue; }
-    const m = Math.round(st.mtimeMs);
-    const s = st.size;
-    let entry = cacheFiles[item.p];
-    if (!entry || entry.m !== m || entry.s !== s || !Array.isArray(entry.b)) {
-      entry = { m, s, src: item.src, b: await item.parse(item.p) };
-      cacheFiles[item.p] = entry;
-      dirty = true;
-    }
-    if (entry.b.length > 0) {
-      sources.add(entry.src || item.src);
-      for (const row of entry.b) {
-        const key = row[0] + "\0" + row[1] + "\0" + row[2] + "\0" + row[3];
-        let cur = merged.get(key);
-        if (!cur) {
-          cur = [row[0], row[1], row[2], row[3], 0, 0, 0, 0];
-          merged.set(key, cur);
-        }
-        cur[4] += row[4];
-        cur[5] += row[5];
-        cur[6] += row[6];
-        cur[7] += row[7];
-      }
-    }
-  }
-
-  for (const k of Object.keys(cacheFiles)) {
-    if (!seen.has(k)) {
-      delete cacheFiles[k];
-      dirty = true;
-    }
-  }
-
-  if (dirty) saveCache(cacheFiles);
-
-  const activity = readRemotePaseoActivity();
-  process.stdout.write(JSON.stringify({
-    sources: Array.from(sources),
-    events: Array.from(merged.values()),
-    activity,
-  }));
+  const { events, reads } = await scan(require, extract);
+  const activity = readRemotePaseoActivity(reads);
+  process.stdout.write(JSON.stringify({ events, activity }));
 })();
 `;
 
@@ -703,6 +443,22 @@ function hydrateRemoteActivity(
   return { serverId, hostLabel, prompts, turns, tools, skills };
 }
 
+function toHostResult(
+  serverId: string,
+  entry: RemoteSshCacheEntry,
+  staleOverride?: boolean,
+): RemoteSshHostResult {
+  const hasData = entry.lastSuccessAt !== null;
+  return {
+    serverId,
+    tokensOk: hasData,
+    stale: hasData && (staleOverride ?? !entry.lastRefreshOk),
+    events: entry.events,
+    sources: entry.sources,
+    activity: entry.activity,
+  };
+}
+
 function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEntry> {
   const existing = remoteSshInFlight.get(target.serverId);
   if (existing) return existing;
@@ -713,7 +469,7 @@ function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEn
       const miss: RemoteSshCacheEntry = {
         fetchedAt: Date.now(),
         lastSuccessAt: null,
-        tokensOk: false,
+        lastRefreshOk: false,
         events: [],
         sources: [],
         activity: null,
@@ -725,50 +481,18 @@ function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEn
     try {
       const raw = await runSshNodeScript(parsedTarget.host, parsedTarget.port);
       const payload = JSON.parse(raw) as {
-        sources?: string[];
-        events?: Array<[number, string, string, string, number, number, number, number]>;
+        events: TokenBucket[];
         activity?: RawRemoteActivityPayload | null;
       };
-      const events: RawTokenEvent[] = [];
-      for (const tuple of payload.events ?? []) {
-        const [tsMs, agentLabel, providerHint, rawModel, inputUncached, cacheRead, output, reasoning] =
-          tuple;
-        if (!Number.isFinite(tsMs)) continue;
-        const model = prettifyModelName(rawModel, providerHint || "Other");
-        const low = model.toLowerCase();
-        let providerFamily: string;
-        if (agentLabel === "Antigravity") {
-          providerFamily = low.includes("claude")
-            ? "Claude"
-            : low.includes("gpt")
-              ? "Codex"
-              : "Gemini";
-        } else if (agentLabel === "Claude Code") {
-          providerFamily = normalizeProviderFamily("claude");
-        } else {
-          providerFamily = providerHint || normalizeProviderFamily(agentLabel);
-        }
-
-        events.push({
-          tsMs,
-          agentLabel,
-          providerFamily,
-          model,
-          inputUncached: Math.max(0, Math.round(inputUncached || 0)),
-          cacheRead: Math.max(0, Math.round(cacheRead || 0)),
-          output: Math.max(0, Math.round(output || 0)),
-          reasoning: Math.max(0, Math.round(reasoning || 0)),
-        });
-      }
-
+      const events = hydrateTokenEvents(payload.events);
       const activity = hydrateRemoteActivity(target.serverId, target.label, payload.activity);
       const now = Date.now();
       const entry: RemoteSshCacheEntry = {
         fetchedAt: now,
         lastSuccessAt: now,
-        tokensOk: true,
+        lastRefreshOk: true,
         events,
-        sources: Array.isArray(payload.sources) ? payload.sources : [],
+        sources: Array.from(new Set(events.map((event) => event.agentLabel))),
         activity,
       };
       remoteSshCache.set(target.serverId, entry);
@@ -780,8 +504,8 @@ function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEn
       if (prev && prev.lastSuccessAt !== null) {
         const kept: RemoteSshCacheEntry = {
           ...prev,
-          fetchedAt: Date.now() - REMOTE_SSH_TTL_MS + REMOTE_SSH_FAIL_TTL_MS,
-          tokensOk: false,
+          fetchedAt: Date.now(),
+          lastRefreshOk: false,
         };
         remoteSshCache.set(target.serverId, kept);
         return kept;
@@ -789,7 +513,7 @@ function refreshRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshCacheEn
       const failed: RemoteSshCacheEntry = {
         fetchedAt: Date.now(),
         lastSuccessAt: null,
-        tokensOk: false,
+        lastRefreshOk: false,
         events: [],
         sources: [],
         activity: null,
@@ -809,40 +533,19 @@ async function fetchRemoteSshHost(target: RemoteSshTarget): Promise<RemoteSshHos
   loadLocalDiskCacheOnce();
   const cached = remoteSshCache.get(target.serverId);
   if (cached) {
-    const ttl = cached.tokensOk ? REMOTE_SSH_TTL_MS : REMOTE_SSH_FAIL_TTL_MS;
+    const ttl = cached.lastRefreshOk ? REMOTE_SSH_TTL_MS : REMOTE_SSH_FAIL_TTL_MS;
     if (cached.fetchedAt > 0 && Date.now() - cached.fetchedAt < ttl) {
-      return {
-        serverId: target.serverId,
-        tokensOk: cached.tokensOk || cached.lastSuccessAt !== null,
-        stale: !cached.tokensOk && cached.lastSuccessAt !== null,
-        events: cached.events,
-        sources: cached.sources,
-        activity: cached.activity,
-      };
+      return toHostResult(target.serverId, cached);
     }
     if (cached.lastSuccessAt !== null) {
-      // Stale-while-revalidate (works across plugin restarts via local disk cache):
+      // Stale-while-revalidate (works across plugin restarts via local disk cache and after transient failures):
       // return immediately (<20ms) while refreshing silently over SSH in the background.
       if (!stopped) void refreshRemoteSshHost(target);
-      return {
-        serverId: target.serverId,
-        tokensOk: true,
-        stale: true,
-        events: cached.events,
-        sources: cached.sources,
-        activity: cached.activity,
-      };
+      return toHostResult(target.serverId, cached, true);
     }
   }
   const fresh = await refreshRemoteSshHost(target);
-  return {
-    serverId: target.serverId,
-    tokensOk: fresh.tokensOk || fresh.lastSuccessAt !== null,
-    stale: !fresh.tokensOk && fresh.lastSuccessAt !== null,
-    events: fresh.events,
-    sources: fresh.sources,
-    activity: fresh.activity,
-  };
+  return toHostResult(target.serverId, fresh);
 }
 
 export async function fetchAllRemoteSshData(
