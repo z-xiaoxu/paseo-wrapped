@@ -4,7 +4,16 @@ import { z } from "zod";
 export const WrappedScopeSchema = z.enum(["local", "all"]);
 export type WrappedScope = z.infer<typeof WrappedScopeSchema>;
 
-export const WrappedRangeSchema = z.enum(["7d", "30d", "all", "month"]);
+const CustomRangeSchema = z.object({
+  start: z.iso.date(),
+  end: z.iso.date(),
+}).refine(({ start, end }) => start <= end, "Start date must be on or before end date");
+export type CustomRange = z.infer<typeof CustomRangeSchema>;
+
+export const WrappedRangeSchema = z.union([
+  z.enum(["1d", "7d", "30d", "all", "month"]),
+  CustomRangeSchema,
+]);
 export type WrappedRange = z.infer<typeof WrappedRangeSchema>;
 
 export const WrappedMetricSchema = z.enum(["tokens", "prompts"]);

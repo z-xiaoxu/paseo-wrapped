@@ -202,6 +202,11 @@ export function HourlyBarChart({
   );
 }
 
+export function heatmapLayout(cells: WrappedStatsOutput["heatmap"]) {
+  if (cells.length <= 7) return { rows: 1, offset: 0 };
+  return { rows: 7, offset: (new Date(cells[0].date).getUTCDay() + 6) % 7 };
+}
+
 export function ActivityHeatmap({
   cells,
   compact,
@@ -216,12 +221,13 @@ export function ActivityHeatmap({
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const maxVal = Math.max(...cells.map((c) => c.prompts), 0.01);
 
+  const { rows, offset } = heatmapLayout(cells);
   const columns: WrappedStatsOutput["heatmap"][] = [];
-  for (let i = 0; i < cells.length; i += 7) {
-    columns.push(cells.slice(i, i + 7));
+  for (let i = -offset; i < cells.length; i += rows) {
+    columns.push(cells.slice(Math.max(i, 0), i + rows));
   }
 
-  const size = compact ? 11 : 12;
+  const size = rows === 1 ? 22 : compact ? 11 : 12;
   const gap = compact ? 3.5 : 4;
 
   const levelColor = (val: number): string => {
@@ -236,7 +242,7 @@ export function ActivityHeatmap({
   return (
     <View style={{ flexDirection: "row", gap }}>
       {columns.map((col, colIdx) => (
-        <View key={colIdx} style={{ gap }}>
+        <View key={colIdx} style={{ gap, paddingTop: colIdx === 0 ? offset * (size + gap) : 0 }}>
           {col.map((cell) => {
             const isSelected = selectedDate === cell.date;
             return (

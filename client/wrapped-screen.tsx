@@ -21,6 +21,7 @@ import {
   StackedBarChart,
   formatTokensCompact,
 } from "./charts";
+import { DateRangePicker } from "./date-range-picker";
 import { type DrilldownKind, DrilldownModal, formatHourLabel } from "./drilldown";
 import { DeepInsightsSection } from "./insights";
 import { getProviderColor, orderProviders, resolvePalette } from "./theme";
@@ -57,10 +58,11 @@ function PillButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected: active }}
       onPress={onPress}
       style={{
-        paddingHorizontal: 10,
-        paddingVertical: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 6,
         borderRadius: 7,
         backgroundColor: active ? activeBg : "transparent",
       }}
@@ -143,20 +145,26 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
   } = prefs;
   const selectedMonth = prefs.selectedMonth ?? undefined;
 
+  const [showPicker, setShowPicker] = useState(false);
   const [drilldown, setDrilldown] = useState<DrilldownKind>(null);
   const [selectedHourHint, setSelectedHourHint] = useState<number | null>(null);
   const [selectedCellDate, setSelectedCellDate] = useState<string | null>(null);
+  const heatmapScroll = useRef<React.ElementRef<typeof ScrollView>>(null);
 
-  const tzOffset = useMemo(() => new Date().getTimezoneOffset(), []);
+  const now = new Date();
+  const tzOffset = now.getTimezoneOffset();
+  const today = new Date(now.getTime() - tzOffset * 60_000).toISOString().slice(0, 10);
+  const custom = typeof range === "object" ? range : undefined;
+  const month = range === "month" ? selectedMonth : undefined;
   const palette = useMemo(() => resolvePalette(visualStyle, theme), [visualStyle, theme]);
 
   const query = useQuery({
-    queryKey: ["paseo-wrapped", host.id, scope, range, selectedMonth ?? "", tzOffset],
+    queryKey: ["paseo-wrapped", host.id, scope, range, month, tzOffset, today],
     queryFn: () =>
       fetchStats({
         scope,
         range,
-        month: range === "month" ? selectedMonth : undefined,
+        month,
         timezoneOffsetMinutes: tzOffset,
       }),
     staleTime: 20_000,
@@ -177,15 +185,26 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
     data?.activeMonth ??
     selectedMonth ??
     availableMonths[availableMonths.length - 1] ??
-    new Date().toISOString().slice(0, 7);
+    today.slice(0, 7);
   const monthIdx = availableMonths.indexOf(displayedMonth);
 
+  const periodKey = typeof range === "object"
+    ? `${range.start}_${range.end}`
+    : range === "month" ? displayedMonth : range;
+  const viewKey = `${host.id}:${scope}:${periodKey}`;
   const periodLabel = useMemo(() => {
+    if (custom) return custom.start === custom.end ? custom.start : `${custom.start} – ${custom.end}`;
+    if (range === "1d") return `${t("period1d")} · ${today}`;
     if (range === "7d") return t("period7d");
     if (range === "30d") return t("period30d");
     if (range === "month") return `${displayedMonth} ${t("periodMonthSuffix")}`;
     return t("periodAll");
-  }, [range, displayedMonth, t]);
+  }, [custom, range, displayedMonth, today, t]);
+
+  useEffect(() => {
+    setSelectedHourHint(null);
+    setSelectedCellDate(null);
+  }, [viewKey]);
 
   const handleStepMonth = (delta: -1 | 1) => {
     if (availableMonths.length === 0) return;
@@ -234,7 +253,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
       promptsLabel: t("promptsLabel"),
       threadLabel: t("threadLabel"),
       activeDaysLabel: t("activeDaysLabel"),
-      filename: `paseo-wrapped-${range === "month" ? displayedMonth : range}.png`,
+      filename: `paseo-wrapped-${periodKey}.png`,
     });
     if (ok) {
       toast.show(t("exportSuccess"), { variant: "success" });
@@ -550,7 +569,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
         </Pressable>
       </View>
 
-      {/* Row 4: Active Days + 12-Week Heatmap (locked to prompts) */}
+      {/* Row 4: Active Days + Heatmap (locked to prompts) */}
       <Pressable
         accessibilityRole="button"
         onPress={() => setDrilldown("days")}
@@ -584,7 +603,11 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           </Text>
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView
+          ref={heatmapScroll}
+          horizontal
+          onContentSizeChange={() => heatmapScroll.current?.scrollToEnd({ animated: false })}
+        >
           <ActivityHeatmap
             cells={data.heatmap}
             compact={compact}
@@ -609,7 +632,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           gap: compact ? 12 : 16,
         }}
       >
-        {/* Clean Single-Row Header & Controls */}
+        {/* Header & Controls */}
         <View
           style={{
             flexDirection: "row",
@@ -656,7 +679,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             ) : null}
           </View>
 
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", maxWidth: "100%", alignItems: "center", gap: 8 }}>
             {data.connectedOnlineHosts > 0 ? (
               <View
                 style={{
@@ -689,36 +712,31 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
             <View
               style={{
                 flexDirection: "row",
+                maxWidth: "100%",
+                flexWrap: "wrap",
                 padding: 3,
                 borderRadius: 10,
                 backgroundColor: palette.pillGroupBg,
                 gap: 2,
               }}
             >
-              <PillButton
-                label={t("range7d")}
-                active={range === "7d"}
-                onPress={() => updatePrefs({ range: "7d" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
-              <PillButton
-                label={t("range30d")}
-                active={range === "30d"}
-                onPress={() => updatePrefs({ range: "30d" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
-              <PillButton
-                label={t("rangeAll")}
-                active={range === "all"}
-                onPress={() => updatePrefs({ range: "all" })}
-                activeBg={palette.pillActiveBg}
-                activeFg={palette.pillActiveFg}
-                inactiveFg={palette.pillInactiveFg}
-              />
+              {([
+                ["1d", t("range1d")],
+                ["7d", t("range7d")],
+                ["30d", t("range30d")],
+                ["all", t("rangeAll")],
+                ["custom", t("rangeCustom")],
+              ] as const).map(([key, label]) => (
+                <PillButton
+                  key={key}
+                  label={label}
+                  active={key === "custom" ? !!custom : range === key}
+                  onPress={() => key === "custom" ? setShowPicker(true) : updatePrefs({ range: key })}
+                  activeBg={palette.pillActiveBg}
+                  activeFg={palette.pillActiveFg}
+                  inactiveFg={palette.pillInactiveFg}
+                />
+              ))}
             </View>
 
             {/* Monthly stepper */}
@@ -818,6 +836,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
         {/* ZONE 1: Classic 7-Card Bento Overview */}
         <View
+          key={`overview:${viewKey}`}
           style={{
             flexDirection: compact ? "column" : "row",
             gap: compact ? 10 : 12,
@@ -830,6 +849,7 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
 
         {/* ZONES 2, 3, 4: Token Panorama + Models & Habits + 4 Independent Detail Cards */}
         <DeepInsightsSection
+          key={viewKey}
           data={data}
           heroMetric={heroMetric}
           compact={compact}
@@ -854,6 +874,20 @@ export function WrappedScreen({ theme, layout, host, navigation }: PluginScreenP
           </Text>
         ) : null}
       </ScrollView>
+
+      {showPicker ? (
+        <DateRangePicker
+          key={host.id}
+          theme={theme}
+          today={today}
+          initial={custom}
+          onClose={() => setShowPicker(false)}
+          onApply={(dates) => {
+            setShowPicker(false);
+            updatePrefs({ range: dates });
+          }}
+        />
+      ) : null}
 
       <DrilldownModal
         kind={drilldown}

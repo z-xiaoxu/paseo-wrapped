@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { loadAgentMetaMap } from "./agent-meta";
 import {
   BUILTIN_TOOL_EXACT,
   type HostRawData,
@@ -70,7 +71,7 @@ function parseSshTarget(targetDescription: string): { host: string; port: string
 
 function getLocalRemoteCachePath(): { dir: string; file: string } {
   const dir = path.join(os.homedir(), ".cache");
-  return { dir, file: path.join(dir, "paseo-wrapped-remote-cache-v3.json") };
+  return { dir, file: path.join(dir, "paseo-wrapped-remote-cache-v4.json") };
 }
 
 function loadLocalDiskCacheOnce(): void {
@@ -83,7 +84,7 @@ function loadLocalDiskCacheOnce(): void {
       v?: number;
       hosts?: Record<string, RemoteSshCacheEntry>;
     };
-    if (parsed && parsed.v === 3 && parsed.hosts && typeof parsed.hosts === "object") {
+    if (parsed && parsed.v === 4 && parsed.hosts && typeof parsed.hosts === "object") {
       for (const [serverId, entry] of Object.entries(parsed.hosts)) {
         if (entry && entry.lastSuccessAt && Array.isArray(entry.events)) {
           // Mark loaded entries as stale (fetchedAt = 0) so first All Hosts click returns
@@ -108,7 +109,7 @@ function saveLocalDiskCache(): void {
       }
     }
     const tmp = `${file}.tmp.${process.pid}.${Math.random().toString(36).slice(2)}`;
-    fs.writeFileSync(tmp, JSON.stringify({ v: 3, hosts }), { encoding: "utf8", mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ v: 4, hosts }), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch {
     // Ignore read-only filesystem errors
@@ -123,6 +124,7 @@ const home = require("node:os").homedir();
 const scan = ${scanUsage.toString()};
 const extract = ${extractSkillNamesFromToolDetail.toString()};
 const makeSkills = ${createSkillCollector.toString()};
+const readAgentMeta = ${loadAgentMetaMap.toString()};
 
 function readRemotePaseoActivity(reads) {
   try {
@@ -132,36 +134,7 @@ function readRemotePaseoActivity(reads) {
     const dbPath = path.join(paseoHome, "paseo.db");
     if (!fs.existsSync(dbPath)) return null;
 
-    const agents = new Map();
     const skillCollector = makeSkills(extract);
-    const agentsRoot = path.join(paseoHome, "agents");
-    if (fs.existsSync(agentsRoot)) {
-      try {
-        for (const dir of fs.readdirSync(agentsRoot, { withFileTypes: true })) {
-          if (!dir.isDirectory()) continue;
-          const sub = path.join(agentsRoot, dir.name);
-          let files;
-          try { files = fs.readdirSync(sub); } catch { continue; }
-          for (const f of files) {
-            if (!f.endsWith(".json")) continue;
-            try {
-              const p = JSON.parse(fs.readFileSync(path.join(sub, f), "utf8"));
-              if (!p || !p.id) continue;
-              const cwd = typeof p.cwd === "string" ? p.cwd.replace(/[\\/]+$/, "") : "";
-              const base = cwd ? (cwd === home.replace(/[\\/]+$/, "") ? "~ (Home)" : (path.basename(cwd) || cwd)) : "default";
-              skillCollector.register(p);
-              agents.set(p.id, {
-                provider: p.provider || "unknown",
-                model: (p.config && p.config.model) || "",
-                title: (p.title && p.title.trim()) || ("Agent " + p.id.slice(0, 8)),
-                project: base,
-              });
-            } catch {}
-          }
-        }
-      } catch {}
-    }
-
     const BUILTIN_EXACT = new Set(${JSON.stringify(Array.from(BUILTIN_TOOL_EXACT))});
     function isBuiltin(name) {
       const t = (name || "").trim().toLowerCase();
@@ -183,6 +156,7 @@ function readRemotePaseoActivity(reads) {
     }
 
     try {
+      const agents = readAgentMeta(require, db, paseoHome, skillCollector);
       const scopeRows = db.prepare("SELECT id, agent_id, subagent_id FROM timeline_scopes").all();
       const scopes = new Map();
       for (const s of scopeRows) {

@@ -184,6 +184,23 @@ function toShiftedDate(tsMs: number, tzOffsetMinutes: number): Date {
   return new Date(tsMs - tzOffsetMinutes * 60_000);
 }
 
+const DAY_MS = 86_400_000;
+
+// Calendar arithmetic uses UTC midnights for the client's day labels. Apply the
+// client's offset once when comparing those boundaries with real timestamps.
+function calendarDays(range: WrappedRange, month: string, today: number) {
+  if (typeof range === "object") {
+    return { start: Date.parse(range.start), end: Math.min(today, Date.parse(range.end)) };
+  }
+  if (range === "all") return { start: -Infinity, end: today };
+  if (range === "month") {
+    const [year, m] = month.split("-").map(Number);
+    return { start: Date.UTC(year, m - 1, 1), end: Math.min(today, Date.UTC(year, m, 0)) };
+  }
+  const days = { "1d": 1, "7d": 7, "30d": 30 }[range];
+  return { start: today - (days - 1) * DAY_MS, end: today };
+}
+
 function formatDayKey(shifted: Date): string {
   const y = shifted.getUTCFullYear();
   const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
@@ -219,12 +236,43 @@ function formatDateTimeShort(shifted: Date): string {
   return `${mon} ${day} ${hh}:${mm}`;
 }
 
-function weekMondayKey(shifted: Date): string {
+function weekStartKey(shifted: Date, firstDay: number): string {
   const dayOfWeek = (shifted.getUTCDay() + 6) % 7; // Mon = 0
-  const monday = new Date(
-    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - dayOfWeek),
-  );
-  return formatDayKey(monday);
+  const monday = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - dayOfWeek);
+  return formatDayKey(new Date(Math.max(monday, firstDay)));
+}
+
+function buildTrends(
+  start: number,
+  end: number,
+  tokens: Map<string, number>,
+  prompts: Map<string, number>,
+): WrappedStatsOutput["tokenTrends"] {
+  const trends: WrappedStatsOutput["tokenTrends"] = { day: [], week: [], month: [], year: [] };
+  for (let ms = start; ms <= end; ms += DAY_MS) {
+    const day = new Date(ms);
+    const key = formatDayKey(day);
+    const dayTokens = tokens.get(key) ?? 0;
+    const dayPrompts = prompts.get(key) ?? 0;
+    const week = weekStartKey(day, start);
+    const month = key.slice(0, 7);
+    const year = key.slice(0, 4);
+    add(trends.day, key, formatShortSlash(key));
+    add(trends.week, week, formatShortSlash(week));
+    add(trends.month, month, month.slice(2));
+    add(trends.year, year, year);
+
+    function add(series: typeof trends.day, date: string, label: string) {
+      const last = series.at(-1);
+      if (last && last.date === date) {
+        last.tokens += dayTokens;
+        last.prompts += dayPrompts;
+      } else {
+        series.push({ date, label, tokens: dayTokens, prompts: dayPrompts });
+      }
+    }
+  }
+  return trends;
 }
 
 interface ModelAcc {
@@ -286,54 +334,45 @@ export function aggregateWrappedStats(input: {
   }
 
   const monthSet = new Set<string>();
-  for (const p of allPrompts) monthSet.add(formatMonthKey(toShiftedDate(p.tsMs, tz)));
-  for (const tk of input.tokenEvents) monthSet.add(formatMonthKey(toShiftedDate(tk.tsMs, tz)));
-  const currentMonth = formatMonthKey(toShiftedDate(nowMs, tz));
+  let firstEvent = nowMs;
+  const recordDate = (tsMs: number) => {
+    if (tsMs > nowMs) return;
+    firstEvent = Math.min(firstEvent, tsMs);
+    monthSet.add(formatMonthKey(toShiftedDate(tsMs, tz)));
+  };
+  for (const p of allPrompts) recordDate(p.tsMs);
+  for (const tk of input.tokenEvents) recordDate(tk.tsMs);
+  const nowShifted = toShiftedDate(nowMs, tz);
+  const currentMonth = formatMonthKey(nowShifted);
   monthSet.add(currentMonth);
   const availableMonths = Array.from(monthSet).sort();
+  const month = input.month && monthSet.has(input.month) ? input.month : currentMonth;
+  const activeMonth = input.range === "month" ? month : null;
 
-  const activeMonth =
-    input.range === "month"
-      ? input.month && availableMonths.includes(input.month)
-        ? input.month
-        : availableMonths[availableMonths.length - 1] ?? currentMonth
-      : null;
-
-  // Align 7D / 30D strictly to local calendar day boundaries (today + 6 or 29 prior days)
-  // so totals, active days, and daily trend bars agree 100%, and exclude future timestamps.
-  const nowShifted = toShiftedDate(nowMs, tz);
-  const localTodayStartUtcMs = Date.UTC(
-    nowShifted.getUTCFullYear(),
-    nowShifted.getUTCMonth(),
-    nowShifted.getUTCDate(),
-  );
-  const localTodayStartMs = localTodayStartUtcMs + tz * 60_000;
-  const cutoffMs =
-    input.range === "7d"
-      ? localTodayStartMs - 6 * 86_400_000
-      : input.range === "30d"
-        ? localTodayStartMs - 29 * 86_400_000
-        : null;
-
-  const inRange = (tsMs: number): boolean => {
-    if (tsMs > nowMs + 60_000) return false;
-    if (input.range === "month" && activeMonth) {
-      return formatMonthKey(toShiftedDate(tsMs, tz)) === activeMonth;
-    }
-    if (cutoffMs !== null) return tsMs >= cutoffMs;
-    return true;
-  };
-
+  const today = Date.parse(formatDayKey(nowShifted));
+  const days = calendarDays(input.range, month, today);
+  const offsetMs = tz * 60_000;
+  const startMs = days.start + offsetMs;
+  const endExclusive = Math.min(days.end + DAY_MS + offsetMs, nowMs + 1);
+  const inRange = (tsMs: number) => tsMs >= startMs && tsMs < endExclusive;
   const prompts = allPrompts.filter((p) => inRange(p.tsMs));
-  const turns = allTurns.filter((t) => inRange(t.startMs));
   const tools = allTools.filter((tl) => inRange(tl.tsMs));
   const skills = allSkills.filter((sk) => inRange(sk.tsMs));
   const tokenEvents = input.tokenEvents.filter((tk) => inRange(tk.tsMs));
 
-  // Active days and streaks are strictly derived from Paseo prompt activity to match UI labels.
-  const distinctDays = new Set<string>();
-  for (const p of prompts) distinctDays.add(formatDayKey(toShiftedDate(p.tsMs, tz)));
-  const useDailyBuckets = input.range === "7d" || distinctDays.size <= 10;
+  // Only the overview needs coarser buckets. Cover the whole period in one card.
+  const chartStart = input.range === "all"
+    ? Date.parse(formatDayKey(toShiftedDate(firstEvent, tz)))
+    : days.start;
+  const span = (days.end - chartStart) / DAY_MS + 1;
+  const slotLabel = (slot: number) => String(slot * 3).padStart(2, "0") + ":00";
+  const bucketKey = (sd: Date, day: string) => {
+    if (span === 1) return slotLabel(Math.floor(sd.getUTCHours() / 3));
+    if (span <= 9) return day;
+    if (span <= 56) return weekStartKey(sd, chartStart);
+    if (span <= 240) return day.slice(0, 7);
+    return day.slice(0, 4);
+  };
 
   const modelMap = new Map<string, ModelAcc>();
   const agentMap = new Map<string, AgentAcc>();
@@ -428,7 +467,7 @@ export function aggregateWrappedStats(input: {
     dayPrompts.set(dayKey, (dayPrompts.get(dayKey) ?? 0) + 1);
     projectPrompts.set(p.project, (projectPrompts.get(p.project) ?? 0) + 1);
 
-    const bKey = useDailyBuckets ? dayKey : weekMondayKey(sd);
+    const bKey = bucketKey(sd, dayKey);
     let bm = bucketsPrompts.get(bKey);
     if (!bm) {
       bm = new Map();
@@ -504,7 +543,7 @@ export function aggregateWrappedStats(input: {
     provTokens.set(tk.providerFamily, (provTokens.get(tk.providerFamily) ?? 0) + total);
     dayTokens.set(dayKey, (dayTokens.get(dayKey) ?? 0) + total);
 
-    const bKey = useDailyBuckets ? dayKey : weekMondayKey(sd);
+    const bKey = bucketKey(sd, dayKey);
     let bt = bucketsTokens.get(bKey);
     if (!bt) {
       bt = new Map();
@@ -515,13 +554,13 @@ export function aggregateWrappedStats(input: {
 
   // Turn durations & concurrency
   const byAgentIntervals = new Map<string, Array<{ startMs: number; endMs: number }>>();
-  for (const t of turns) {
-    let endMs = t.endMs;
-    const rawDur = endMs - t.startMs;
-    if (rawDur < 1000) endMs = t.startMs + 1000;
-    else if (rawDur > 7_200_000) endMs = t.startMs + 7_200_000;
-
-    const hrs = (endMs - t.startMs) / 3_600_000;
+  for (const t of allTurns) {
+    // Keep the existing 1s–2h duration rule, then count only the overlap.
+    const duration = Math.min(7_200_000, Math.max(1000, t.endMs - t.startMs));
+    const from = Math.max(t.startMs, startMs);
+    const endMs = Math.min(t.startMs + duration, endExclusive);
+    if (from >= endMs) continue;
+    const hrs = (endMs - from) / 3_600_000;
 
     const ma = getModelAcc(t.agentLabel, t.model, t.providerFamily);
     ma.hours += hrs;
@@ -533,7 +572,7 @@ export function aggregateWrappedStats(input: {
       list = [];
       byAgentIntervals.set(t.agentKey, list);
     }
-    list.push({ startMs: t.startMs, endMs });
+    list.push({ startMs: from, endMs });
   }
 
   const sweepEvents: Array<{ ts: number; delta: number }> = [];
@@ -554,10 +593,15 @@ export function aggregateWrappedStats(input: {
     for (const m of merged) {
       sweepEvents.push({ ts: m.startMs, delta: 1 });
       sweepEvents.push({ ts: m.endMs, delta: -1 });
-      const secs = (m.endMs - m.startMs) / 1000;
-      totalMergedSecs += secs;
-      const dayKey = formatDayKey(toShiftedDate(m.startMs, tz));
-      dailySecs.set(dayKey, (dailySecs.get(dayKey) ?? 0) + secs);
+      totalMergedSecs += (m.endMs - m.startMs) / 1000;
+      let cursor = m.startMs - offsetMs;
+      const end = m.endMs - offsetMs;
+      while (cursor < end) {
+        const next = Math.min(end, (Math.floor(cursor / DAY_MS) + 1) * DAY_MS);
+        const dayKey = formatDayKey(new Date(cursor));
+        dailySecs.set(dayKey, (dailySecs.get(dayKey) ?? 0) + (next - cursor) / 1000);
+        cursor = next;
+      }
     }
   }
 
@@ -582,15 +626,14 @@ export function aggregateWrappedStats(input: {
     }
   }
 
-  // Streaks across all active days (prompts or tokens)
-  const sortedActiveDays = Array.from(distinctDays).sort();
+  // Streaks reflect prompt activity as of the last selected day.
+  const sortedActiveDays = Array.from(dayPrompts.keys()).sort();
   let longestStreak = 0;
   let runStreak = 0;
   let prevUtcMs: number | null = null;
   for (const dk of sortedActiveDays) {
-    const [yy, mm, dd] = dk.split("-").map(Number);
-    const utcMs = Date.UTC(yy, mm - 1, dd);
-    if (prevUtcMs !== null && utcMs - prevUtcMs === 86_400_000) {
+    const utcMs = Date.parse(dk);
+    if (prevUtcMs !== null && utcMs - prevUtcMs === DAY_MS) {
       runStreak += 1;
     } else {
       runStreak = 1;
@@ -598,28 +641,23 @@ export function aggregateWrappedStats(input: {
     if (runStreak > longestStreak) longestStreak = runStreak;
     prevUtcMs = utcMs;
   }
-  const todayShifted = toShiftedDate(nowMs, tz);
-  const todayUtcMs = Date.UTC(
-    todayShifted.getUTCFullYear(),
-    todayShifted.getUTCMonth(),
-    todayShifted.getUTCDate(),
-  );
   const currentStreak =
-    prevUtcMs !== null && todayUtcMs - prevUtcMs <= 86_400_000 ? runStreak : 0;
+    prevUtcMs !== null && days.end - prevUtcMs <= DAY_MS ? runStreak : 0;
 
   // Buckets
-  const allBucketKeys = Array.from(
-    new Set([...bucketsPrompts.keys(), ...bucketsTokens.keys()]),
-  ).sort();
+  const allBucketKeys = span === 1
+    ? Array.from({ length: 8 }, (_, slot) => slotLabel(slot))
+    : Array.from(new Set([...bucketsPrompts.keys(), ...bucketsTokens.keys()])).sort();
 
-  const buckets = allBucketKeys.slice(-9).map((key) => {
+  const buckets = allBucketKeys.map((key) => {
     const pObj: Record<string, number> = {};
     const tObj: Record<string, number> = {};
     const pm = bucketsPrompts.get(key);
     const tm = bucketsTokens.get(key);
     if (pm) for (const [k, v] of pm.entries()) pObj[k] = v;
     if (tm) for (const [k, v] of tm.entries()) tObj[k] = v;
-    return { key, label: formatShortDate(key), tokens: tObj, prompts: pObj };
+    const label = key.length === 10 ? formatShortDate(key) : key.length === 7 ? key.slice(2) : key;
+    return { key, label, tokens: tObj, prompts: pObj };
   });
 
   // Model + Agent Rankings
@@ -733,114 +771,7 @@ export function aggregateWrappedStats(input: {
     if (hourlyPrompts[h] > hourlyPrompts[busiestHour]) busiestHour = h;
   }
 
-  // Anchor date for heatmap & 14-day daily trend
-  let endAnchor = toShiftedDate(nowMs, tz);
-  if (input.range === "month" && activeMonth) {
-    const [yy, mm] = activeMonth.split("-").map(Number);
-    const monthEnd = new Date(Date.UTC(yy, mm, 0));
-    if (monthEnd.getTime() < endAnchor.getTime()) endAnchor = monthEnd;
-  }
-  const endDayUtc = new Date(
-    Date.UTC(endAnchor.getUTCFullYear(), endAnchor.getUTCMonth(), endAnchor.getUTCDate()),
-  );
-  const endDow = (endDayUtc.getUTCDay() + 6) % 7;
-  const startDayUtc = new Date(endDayUtc.getTime() - (endDow + 11 * 7) * 86_400_000);
-
-  const heatmap: Array<{ date: string; tokens: number; prompts: number }> = [];
-  for (let ms = startDayUtc.getTime(); ms <= endDayUtc.getTime(); ms += 86_400_000) {
-    const dk = formatDayKey(new Date(ms));
-    heatmap.push({
-      date: dk,
-      tokens: dayTokens.get(dk) ?? 0,
-      prompts: dayPrompts.get(dk) ?? 0,
-    });
-  }
-
-  const trendDays = input.range === "7d" ? 7 : 14;
-  const dailyTrend: Array<{ date: string; label: string; tokens: number; prompts: number }> = [];
-  for (let i = trendDays - 1; i >= 0; i -= 1) {
-    const dk = formatDayKey(new Date(endDayUtc.getTime() - i * 86_400_000));
-    dailyTrend.push({
-      date: dk,
-      label: formatShortSlash(dk),
-      tokens: dayTokens.get(dk) ?? 0,
-      prompts: dayPrompts.get(dk) ?? 0,
-    });
-  }
-
-  // Multi-granularity Token trends across full history (week / month / year)
-  const allWeekTokens = new Map<string, number>();
-  const allWeekPrompts = new Map<string, number>();
-  const allMonthTokens = new Map<string, number>();
-  const allMonthPrompts = new Map<string, number>();
-  const allYearTokens = new Map<string, number>();
-  const allYearPrompts = new Map<string, number>();
-
-  for (const tk of input.tokenEvents) {
-    const total = tk.inputUncached + tk.cacheRead + tk.output;
-    if (total <= 0) continue;
-    const sd = toShiftedDate(tk.tsMs, tz);
-    const wk = weekMondayKey(sd);
-    const mk = formatMonthKey(sd);
-    const yk = String(sd.getUTCFullYear());
-    allWeekTokens.set(wk, (allWeekTokens.get(wk) ?? 0) + total);
-    allMonthTokens.set(mk, (allMonthTokens.get(mk) ?? 0) + total);
-    allYearTokens.set(yk, (allYearTokens.get(yk) ?? 0) + total);
-  }
-  for (const p of allPrompts) {
-    const sd = toShiftedDate(p.tsMs, tz);
-    const wk = weekMondayKey(sd);
-    const mk = formatMonthKey(sd);
-    const yk = String(sd.getUTCFullYear());
-    allWeekPrompts.set(wk, (allWeekPrompts.get(wk) ?? 0) + 1);
-    allMonthPrompts.set(mk, (allMonthPrompts.get(mk) ?? 0) + 1);
-    allYearPrompts.set(yk, (allYearPrompts.get(yk) ?? 0) + 1);
-  }
-
-  // Last 12 weeks ending at endAnchor's week
-  const endWeekMondayMs = endDayUtc.getTime() - endDow * 86_400_000;
-  const weekTrend: typeof dailyTrend = [];
-  for (let i = 11; i >= 0; i -= 1) {
-    const wk = formatDayKey(new Date(endWeekMondayMs - i * 7 * 86_400_000));
-    weekTrend.push({
-      date: wk,
-      label: formatShortSlash(wk),
-      tokens: allWeekTokens.get(wk) ?? 0,
-      prompts: allWeekPrompts.get(wk) ?? 0,
-    });
-  }
-  while (weekTrend.length > 6 && weekTrend[0].tokens === 0 && weekTrend[0].prompts === 0) {
-    weekTrend.shift();
-  }
-
-  // Last 12 months ending at endAnchor's month
-  const endY = endAnchor.getUTCFullYear();
-  const endM = endAnchor.getUTCMonth(); // 0-indexed
-  const monthTrend: typeof dailyTrend = [];
-  for (let i = 11; i >= 0; i -= 1) {
-    const d = new Date(Date.UTC(endY, endM - i, 1));
-    const mk = formatMonthKey(d);
-    monthTrend.push({
-      date: mk,
-      label: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`.slice(2),
-      tokens: allMonthTokens.get(mk) ?? 0,
-      prompts: allMonthPrompts.get(mk) ?? 0,
-    });
-  }
-  while (monthTrend.length > 6 && monthTrend[0].tokens === 0 && monthTrend[0].prompts === 0) {
-    monthTrend.shift();
-  }
-
-  // All years with data (minimum current year)
-  const yearKeys = Array.from(
-    new Set([String(endY), ...allYearTokens.keys(), ...allYearPrompts.keys()]),
-  ).sort();
-  const yearTrend: typeof dailyTrend = yearKeys.map((yk) => ({
-    date: yk,
-    label: yk,
-    tokens: allYearTokens.get(yk) ?? 0,
-    prompts: allYearPrompts.get(yk) ?? 0,
-  }));
+  const tokenTrends = buildTrends(chartStart, days.end, dayTokens, dayPrompts);
 
   const mapToObj = (m: Map<string, number>) => {
     const out: Record<string, number> = {};
@@ -886,10 +817,10 @@ export function aggregateWrappedStats(input: {
     totalToolCalls: filteredToolCallsCount,
     totalSkillCalls: skills.length,
     longestThread,
-    activeDays: distinctDays.size,
+    activeDays: dayPrompts.size,
     currentStreak,
     longestStreak,
-    heatmap,
+    heatmap: tokenTrends.day,
     tokens: {
       total: totalTokens,
       inputUncached: totUncached,
@@ -902,12 +833,7 @@ export function aggregateWrappedStats(input: {
       totalHostCount: input.totalHostCount,
       localOnlyInAllHosts: input.scope === "all" && input.tokenHostCount < input.totalHostCount,
     },
-    tokenTrends: {
-      day: dailyTrend,
-      week: weekTrend,
-      month: monthTrend,
-      year: yearTrend,
-    },
+    tokenTrends,
     modelsRank,
     agentsRank,
     topThreads,

@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import type { WrappedMetric, WrappedStatsOutput } from "../shared/stats";
+import { heatmapLayout } from "./charts";
 import { type BentoPalette, getProviderColor, orderProviders } from "./theme";
 
 // Minimal DOM declarations without adding "DOM" to tsconfig.json.
@@ -323,18 +324,20 @@ export function exportWrappedPosterPng(
   ctx.font = `500 30px ${fontSans}`;
   ctx.fillText(labels.activeDaysLabel, rightX + 44, r4y + 168);
 
-  const cellSz = 22;
-  const cellGap = 7;
-  const cols = Math.ceil(data.heatmap.length / 7);
+  const { rows, offset } = heatmapLayout(data.heatmap);
+  const cols = Math.ceil((data.heatmap.length + offset) / rows);
+  const scale = Math.min(rows === 1 ? 2 : 1, (rightW * 0.5) / (Math.max(1, cols) * 29));
+  const cellSz = 22 * scale;
+  const cellGap = 7 * scale;
   const hmW = cols * cellSz + Math.max(0, cols - 1) * cellGap;
-  const hmH = 7 * cellSz + 6 * cellGap;
+  const hmH = rows * cellSz + (rows - 1) * cellGap;
   const hmX = rightX + rightW - hmW - 44;
   const hmY = r4y + (rowH - hmH) / 2;
   const maxHm = Math.max(...data.heatmap.map((c) => c.prompts), 0.01);
 
   data.heatmap.forEach((cell, i) => {
-    const col = Math.floor(i / 7);
-    const row = i % 7;
+    const col = Math.floor((i + offset) / rows);
+    const row = (i + offset) % rows;
     const val = cell.prompts;
     let lv = 0;
     if (val > 0) {

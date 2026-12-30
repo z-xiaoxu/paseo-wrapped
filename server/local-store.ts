@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { loadAgentMetaMap } from "./agent-meta";
 import {
   type HostRawData,
   type RawPromptEvent,
@@ -12,7 +13,6 @@ import {
   prettifyModelName,
 } from "./aggregator";
 import {
-  type AgentSessions,
   type CliRead,
   createSkillCollector,
   extractSkillNamesFromToolDetail,
@@ -41,72 +41,6 @@ function getPaseoHome(): string {
   return fromEnv && fromEnv.length > 0 ? fromEnv : path.join(os.homedir(), ".paseo");
 }
 
-interface AgentMeta {
-  provider: string;
-  model: string;
-  title: string;
-  project: string;
-}
-
-function deriveProjectName(cwd: string | undefined): string {
-  if (!cwd) return "default";
-  const cleaned = cwd.replace(/[\\/]+$/, "");
-  const home = os.homedir().replace(/[\\/]+$/, "");
-  if (cleaned === home) return "~ (Home)";
-  const base = path.basename(cleaned);
-  return base || cleaned;
-}
-
-function loadAgentMetaMap(
-  paseoHome: string,
-  skills: ReturnType<typeof createSkillCollector>,
-): Map<string, AgentMeta> {
-  const map = new Map<string, AgentMeta>();
-  const agentsRoot = path.join(paseoHome, "agents");
-  if (!fs.existsSync(agentsRoot)) return map;
-
-  let dirs: fs.Dirent[];
-  try {
-    dirs = fs.readdirSync(agentsRoot, { withFileTypes: true });
-  } catch {
-    return map;
-  }
-
-  for (const dir of dirs) {
-    if (!dir.isDirectory()) continue;
-    const subDir = path.join(agentsRoot, dir.name);
-    let files: string[];
-    try {
-      files = fs.readdirSync(subDir);
-    } catch {
-      continue;
-    }
-    for (const file of files) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        const raw = fs.readFileSync(path.join(subDir, file), "utf8");
-        const parsed = JSON.parse(raw) as AgentSessions & {
-          provider?: string;
-          title?: string;
-          cwd?: string;
-          config?: { model?: string };
-        };
-        if (!parsed.id) continue;
-        skills.register(parsed);
-        map.set(parsed.id, {
-          provider: parsed.provider ?? "unknown",
-          model: parsed.config?.model ?? "",
-          title: parsed.title?.trim() || `Agent ${parsed.id.slice(0, 8)}`,
-          project: deriveProjectName(parsed.cwd),
-        });
-      } catch {
-        // Skip unreadable or partially written agent files
-      }
-    }
-  }
-  return map;
-}
-
 interface LocalCache {
   mtimeMs: number;
   loadedAt: number;
@@ -132,7 +66,9 @@ export function readLocalHostData(
   const stat = fs.statSync(dbPath);
   const walPath = `${dbPath}-wal`;
   const walMtime = fs.existsSync(walPath) ? fs.statSync(walPath).mtimeMs : 0;
-  const effectiveMtime = Math.max(stat.mtimeMs, walMtime);
+  const registry = path.join(paseoHome, "projects", "workspaces.v2.json");
+  const registryMtime = fs.existsSync(registry) ? fs.statSync(registry).mtimeMs : 0;
+  const effectiveMtime = Math.max(stat.mtimeMs, walMtime, registryMtime);
 
   if (
     cachedLocal &&
@@ -146,7 +82,6 @@ export function readLocalHostData(
   }
 
   const skillCollector = createSkillCollector(extractSkillNamesFromToolDetail);
-  const agents = loadAgentMetaMap(paseoHome, skillCollector);
   const scoped = new Set<string>();
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -156,6 +91,7 @@ export function readLocalHostData(
   const tools: RawToolEvent[] = [];
 
   try {
+    const agents = loadAgentMetaMap(requireNode, db, paseoHome, skillCollector);
     const scopeRows = db
       .prepare("SELECT id, agent_id, subagent_id FROM timeline_scopes")
       .all() as Array<{ id: number; agent_id: string; subagent_id: string | null }>;

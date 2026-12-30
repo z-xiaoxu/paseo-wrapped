@@ -89,7 +89,10 @@ function refreshSingleRemoteHost(
         });
         for (const entry of listed.entries) {
           if (allAgents.length >= MAX_REMOTE_AGENTS) break;
-          allAgents.push(entry.agent);
+          allAgents.push({
+            ...entry.agent,
+            title: entry.project?.workspaceName ?? entry.agent.title,
+          });
         }
         const nextCursor = (listed as { nextCursor?: string | null }).nextCursor;
         const hasMore = (listed as { hasMore?: boolean }).hasMore;

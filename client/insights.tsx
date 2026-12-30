@@ -1,6 +1,6 @@
 import { useTranslation } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type {
   BreakdownMode,
@@ -209,6 +209,7 @@ export function DeepInsightsSection({
 }) {
   const { t } = useTranslation(messages);
   const [selectedTrendDate, setSelectedTrendDate] = useState<string | null>(null);
+  const trendScroll = useRef<React.ElementRef<typeof ScrollView>>(null);
   const [pages, setPages] = useState(INITIAL_PAGES);
 
   const setPage = (key: keyof typeof INITIAL_PAGES, next: number) =>
@@ -556,9 +557,14 @@ export function DeepInsightsSection({
             </View>
           </View>
 
-          <View
-            style={{
+          <ScrollView
+            ref={trendScroll}
+            horizontal
+            onContentSizeChange={() => trendScroll.current?.scrollToEnd({ animated: false })}
+            contentContainerStyle={{
+              flexGrow: 1,
               flexDirection: "row",
+              justifyContent: "center",
               alignItems: "flex-end",
               gap: compact ? 5 : 10,
               height: trendChartHeight,
@@ -576,6 +582,8 @@ export function DeepInsightsSection({
                   onPress={() => setSelectedTrendDate((prev) => (prev === d.date ? null : d.date))}
                   style={{
                     flex: 1,
+                    minWidth: compact ? 34 : 44,
+                    maxWidth: 150,
                     height: "100%",
                     justifyContent: "flex-end",
                     alignItems: "center",
@@ -618,7 +626,7 @@ export function DeepInsightsSection({
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
         </View>
       </View>
 

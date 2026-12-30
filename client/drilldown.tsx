@@ -251,11 +251,14 @@ export function DrilldownModal({
       );
     }
 
+    const firstDay = data.heatmap[0]?.date;
+    const lastDay = data.heatmap.at(-1)?.date;
+    const span = firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`;
     return (
       <View>
         <KvRow label={t("kvActiveDays")} value={`${data.activeDays}`} theme={theme} />
         <KvRow label={t("kvTotalHours")} value={`${data.totalHours}h`} theme={theme} />
-        <KvRow label={t("kvHeatmapSpan")} value={t("heatmapSpanVal")} theme={theme} last />
+        <KvRow label={t("kvHeatmapSpan")} value={span ?? "—"} theme={theme} last />
       </View>
     );
   };
